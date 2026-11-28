@@ -208,18 +208,7 @@ class QueueCore:
                     self.db.execute("DELETE FROM undo_action WHERE id=1")
                     self._undo_cache = None
                 # 历史 hold 付费身份与指定礼物插队保留，避免提高门槛后被降级并违反 CHECK。
-                st_open = self._state()
-                self.db.execute("""
-                    UPDATE queue_entries SET tier =
-                        CASE WHEN gift_priority_hit = 1
-                                  OR (? = 1 AND ? = 1 AND raw_amount_milli >= ?)
-                             THEN 'gift' ELSE 'free' END
-                    WHERE location <> 'hold' AND tier <> 'captain'
-                """, (
-                    int(bool(st_open["gift_priority_enabled"])),
-                    int(bool(st_open["gift_amount_enabled"])),
-                    self._current_threshold(st_open),
-                ))
+                self._recompute_gift_tiers()
                 if self._state()["accepting"]:
                     self._drain_pending()
                 self.db.execute("UPDATE app_state SET revision=revision+1 WHERE id=1")
@@ -500,6 +489,21 @@ class QueueCore:
         if entry["gift_priority_hit"]:
             return amount
         return amount if amount >= self._current_threshold(state) else 0
+
+    def _recompute_gift_tiers(self, state=None):
+        """按当前礼物规则重算非保留区非舰长队列条目的 tier（保留历史 hold 与指定礼物）。"""
+        st = self._state() if state is None else state
+        self.db.execute("""
+            UPDATE queue_entries SET tier =
+                CASE WHEN gift_priority_hit = 1
+                          OR (? = 1 AND ? = 1 AND raw_amount_milli >= ?)
+                     THEN 'gift' ELSE 'free' END
+            WHERE location <> 'hold' AND tier <> 'captain'
+        """, (
+            int(bool(st["gift_priority_enabled"])),
+            int(bool(st["gift_amount_enabled"])),
+            self._current_threshold(st),
+        ))
 
     def _sort_key(self, entry, state=None):
         if entry["restore_seq"] is not None:
@@ -867,6 +871,7 @@ class QueueCore:
                         gift_name_enabled=?, priority_gift_names=?, blind_box_mode=?
                     WHERE id=1
                 """, tuple(updates.values()))
+                self._recompute_gift_tiers()
             return changed
         if kind in ("clear_main", "clear_hold"):
             if action.get("expected_revision") != self._state()["revision"]:
@@ -1013,7 +1018,19 @@ class QueueCore:
         payload = row["payload"]
         if self._undo_cache is not None and self._undo_cache[0] == payload:
             return self._undo_cache[1]
-        parsed = json.loads(payload)
+        try:
+            parsed = json.loads(payload)
+        except (ValueError, TypeError):
+            parsed = None
+        if (
+            not isinstance(parsed, dict)
+            or not isinstance(parsed.get("queue_entries"), dict)
+            or not isinstance(parsed.get("pending_payments"), dict)
+            or not isinstance(parsed.get("state"), dict)
+        ):
+            self.db.execute("DELETE FROM undo_action WHERE id=1")
+            self._undo_cache = None
+            return None
         self._undo_cache = (payload, parsed)
         return parsed
 
@@ -1072,13 +1089,15 @@ class QueueCore:
             for uid, (_, expected) in manual_changes.items():
                 if current_manual.get(uid) != expected:
                     return "相关用户或设置已有后续变化，无法安全撤销"
-        pending_uids = record["pending_payments"].keys() | record["pending_guard"].keys()
+        pending_payments = record.get("pending_payments") or {}
+        pending_guard = record.get("pending_guard") or {}
+        pending_uids = pending_payments.keys() | pending_guard.keys()
         if pending_uids:
             current_pending = self._rows_by_uids("pending_payments", pending_uids)
-            for uid, (_, expected) in record["pending_payments"].items():
+            for uid, (_, expected) in pending_payments.items():
                 if current_pending.get(uid) != expected:
                     return "相关用户或设置已有后续变化，无法安全撤销"
-            for uid, expected in record["pending_guard"].items():
+            for uid, expected in pending_guard.items():
                 if current_pending.get(uid) != expected:
                     return "相关用户又有付款，无法安全撤销"
         restores_serving = any(
@@ -1128,15 +1147,16 @@ class QueueCore:
         def serialize(row):
             result = dict(row)
             result["cycle_id"] = result.pop("id")
+            eff_milli = self._effective(row, state)
             result["raw_amount"] = format_yuan(result["raw_amount_milli"])
-            result["effective_amount"] = format_yuan(self._effective(row))
-            result["effective_amount_milli"] = self._effective(row)
+            result["effective_amount"] = format_yuan(eff_milli)
+            result["effective_amount_milli"] = eff_milli
             result["manual_guard"] = manual_map.get(result["uid"])
             return result
 
         serving = next((serialize(r) for r in rows if r["location"] == "serving"), None)
         main = [serialize(r) for r in sorted(
-            (r for r in rows if r["location"] == "main"), key=self._sort_key
+            (r for r in rows if r["location"] == "main"), key=lambda r: self._sort_key(r, state)
         )]
         hold = [serialize(r) for r in sorted(
             (r for r in rows if r["location"] == "hold"),

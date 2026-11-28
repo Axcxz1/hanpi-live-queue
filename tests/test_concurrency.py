@@ -2113,3 +2113,65 @@ async def test_custom_rules_medal_level_gift_priority_named_gift_and_blind_box_m
         assert [r["uid"] for r in (await c.snapshot())["main"]] == ["p_fan", "p_cap", "p_gift"]
     finally:
         await c.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_and_legacy_undo_records_do_not_break_snapshot_or_actions(tmp_path):
+    path = tmp_path / "undo_resilience.db"
+    c = QueueCore(path, {"min_gift_price": 5})
+    await c.open()
+    try:
+        # 1. 损坏 JSON：snapshot 正常返回、损坏记录被自动清理、后续管理操作不受影响
+        await sql(c, "INSERT OR REPLACE INTO undo_action (id, payload) VALUES (1, ?)", ("{bad-json",))
+        snap = await c.snapshot()
+        assert snap["undo"]["available"] is False
+        assert await sql(c, "SELECT payload FROM undo_action WHERE id=1") == []
+
+        await act(c, "add", uid="u_ok", nickname="正常水友", note="", amount="0")
+        assert (await entries(c))["u_ok"]["nickname"] == "正常水友"
+
+        # 2. 缺 pending_guard 等可选字段的旧格式记录：不抛 KeyError，仍可正常校验并撤销
+        import json
+        raw = (await sql(c, "SELECT payload FROM undo_action WHERE id=1"))[0][0]
+        legacy = json.loads(raw)
+        legacy.pop("pending_guard", None)
+        await sql(c, "UPDATE undo_action SET payload=? WHERE id=1", (json.dumps(legacy),))
+        snap2 = await c.snapshot()
+        assert snap2["undo"]["available"] is True
+        await act(c, "undo")
+        assert "u_ok" not in (await entries(c))
+    finally:
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_live_rules_gift_threshold_change_recomputes_tier_and_stats(tmp_path):
+    path = tmp_path / "live_tier_recompute.db"
+    c = QueueCore(path, {"min_gift_price": 10})
+    await c.open()
+    try:
+        await c.handle_event(event("g6", "gift", paid=True, amount_milli=6_000))
+        await c.handle_event(event("g6", text="排队"))
+        snap1 = await c.snapshot()
+        assert snap1["main"][0]["tier"] == "free"
+        assert snap1["stats"]["gift"] == 0
+
+        # 运行中调低门槛到 5 元：已入队水友的 tier 与 stats 立即变为 gift / 1
+        await act(c, "rules", gift_priority_enabled=True, gift_amount_enabled=True, min_gift_price="5")
+        snap2 = await c.snapshot()
+        assert snap2["main"][0]["tier"] == "gift"
+        assert snap2["stats"]["gift"] == 1
+
+        # 运行中再调高门槛到 10 元：立即回落为 free / 0
+        await act(c, "rules", min_gift_price="10")
+        snap3 = await c.snapshot()
+        assert snap3["main"][0]["tier"] == "free"
+        assert snap3["stats"]["gift"] == 0
+
+        # 撤销上一次规则变更：tier 与 stats 同步恢复
+        await act(c, "undo")
+        snap4 = await c.snapshot()
+        assert snap4["main"][0]["tier"] == "gift"
+        assert snap4["stats"]["gift"] == 1
+    finally:
+        await c.close()
