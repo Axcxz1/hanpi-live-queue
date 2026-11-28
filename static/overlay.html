@@ -323,7 +323,7 @@
       mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
     }
     .queue-track { display: flex; flex-direction: column; gap: 7px; }
-    .queue-track .row { margin: 0; height: max(calc(68px * var(--font-scale, 1) * var(--ui-scale, 1)), calc(var(--name-font-size, 23px) * 1.45 + 26px * var(--ui-scale, 1))); flex: none; box-sizing: border-box; align-items: center; }
+    .queue-track .row { margin: 0; min-height: calc(56px * var(--font-scale, 1) * var(--ui-scale, 1)); height: auto; flex: none; box-sizing: border-box; align-items: center; }
     .hold .queue-track .row { height: calc(72px * var(--font-scale, 1)); }
     .overlay > .queue-viewport { margin-top: 7px; }
 
