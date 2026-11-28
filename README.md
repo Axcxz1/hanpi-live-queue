@@ -2,6 +2,8 @@
 
 面向互动直播间的开源排队机。Python 3.10+、FastAPI、WebSocket、SQLite，前端使用原生 HTML 与内置 Vue 3，完全离线可用，无需 Node.js、外网 CDN 或构建步骤。
 
+> **Windows 绿色免安装便携版直接下载（推荐新手）**：前往 [GitHub Releases 最新版本](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载 `hanpi-live-queue-v1.0.0-win64.zip`（内置 Python 环境，解压后双击 `启动憨批排队机.vbs` 即可使用）。
+
 ## 快速启动
 
 在项目目录执行：

@@ -810,6 +810,7 @@
           overlay_name_font_size: 23,
           overlay_badge_font_size: 14,
           overlay_stats_font_size: 22,
+          overlay_announcement_font_size: 22,
           overlay_ui_scale: 100,
           overlay_visible_count: 12,
           overlay_hold_visible_count: 4,
@@ -1094,6 +1095,7 @@
             overlay_name_font_size: value.display.name_font_size ?? value.display.font_size ?? 23,
             overlay_badge_font_size: value.display.badge_font_size ?? 14,
             overlay_stats_font_size: value.display.stats_font_size ?? 22,
+            overlay_announcement_font_size: value.display.announcement_font_size ?? 22,
             overlay_ui_scale: value.display.ui_scale ?? 100,
             overlay_visible_count: value.display.visible_count,
             overlay_hold_visible_count: value.display.hold_visible_count ?? 4,
@@ -1173,10 +1175,12 @@
           const before = announcementDraft.value;
           const size = Math.max(12, Math.min(60, Math.trunc(Number(announcementFontSizeDraft.value) || 22)));
           if (await run('announcement', { announcement: text, overlay_announcement_font_size: size })) {
+            const syncedSize = s.value.display?.announcement_font_size ?? size;
+            displayDraft.overlay_announcement_font_size = syncedSize;
             if (announcementDraft.value === before) {
               announcementDirty.value = false;
               announcementDraft.value = s.value.announcement;
-              announcementFontSizeDraft.value = s.value.display?.announcement_font_size ?? size;
+              announcementFontSizeDraft.value = syncedSize;
             }
           }
         }

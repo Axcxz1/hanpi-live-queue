@@ -218,6 +218,10 @@
       display: grid;
       grid-template-columns: calc(48px * var(--font-scale, 1) * var(--ui-scale, 1)) minmax(0, 1fr);
       gap: calc(8px * var(--ui-scale, 1));
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
       padding: calc(11px * var(--font-scale, 1) * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));
       margin-top: calc(7px * var(--ui-scale, 1));
       position: relative;
@@ -240,7 +244,7 @@
     .number { font-size: calc(26px * var(--font-scale, 1)); font-weight: 800; color: var(--number-color); align-self: center; text-align: center; }
     .serving .number { color: var(--serving-label); }
 
-    .identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .identity { display: flex; align-items: center; gap: 9px; min-width: 0; overflow: hidden; }
     .badge {
       flex: none;
       border-radius: 6px;
@@ -316,13 +320,13 @@
 
     .connection { margin-top: 8px; padding: 8px 12px; color: #fde68a; font-size: calc(14px * var(--font-scale, 1)); }
 
-    .queue-viewport { overflow-y: auto; scrollbar-width: none; overflow-anchor: none; }
+    .queue-viewport { overflow-x: hidden; overflow-y: auto; scrollbar-width: none; overflow-anchor: none; }
     .queue-viewport::-webkit-scrollbar { display: none; }
     .queue-viewport.is-scrolling {
       -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
       mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
     }
-    .queue-track { display: flex; flex-direction: column; gap: 7px; }
+    .queue-track { display: flex; flex-direction: column; gap: 7px; min-width: 0; width: 100%; }
     .queue-track .row { margin: 0; min-height: calc(56px * var(--font-scale, 1) * var(--ui-scale, 1)); height: auto; flex: none; box-sizing: border-box; align-items: center; }
     .hold .queue-track .row { height: calc(72px * var(--font-scale, 1)); }
     .overlay > .queue-viewport { margin-top: 7px; }
