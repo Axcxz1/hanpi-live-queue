@@ -257,7 +257,7 @@
     .badge.captain { background: var(--captain-badge-bg); color: var(--captain-badge-fg); box-shadow: 0 2px 8px rgba(14, 165, 233, 0.25); }
     .badge.gift { background: var(--gift-badge-bg); color: var(--gift-badge-fg); box-shadow: 0 2px 8px rgba(219, 39, 119, 0.25); }
     .amount { flex: none; font-size: calc(var(--badge-font-size, 14px) * 1.15); color: var(--amount-color); font-weight: 800; }
-    .nickname { font-size: var(--name-font-size, calc(23px * var(--font-scale, 1))); font-weight: 800; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nickname { min-width: 0; flex: 1 1 auto; font-size: var(--name-font-size, calc(23px * var(--font-scale, 1))); font-weight: 800; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .note { margin: calc(5px * var(--font-scale, 1)) 0 0; color: var(--note-color); font-size: calc(17px * var(--font-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .label {

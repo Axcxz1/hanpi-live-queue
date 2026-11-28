@@ -1200,13 +1200,13 @@
         async function applyLayoutPreset(mode) {
           const presets = {
             compact: { overlay_ui_scale: 72, overlay_font_size: 16, overlay_name_font_size: 18,
-              overlay_badge_font_size: 11, overlay_stats_font_size: 14,
+              overlay_badge_font_size: 11, overlay_stats_font_size: 14, overlay_announcement_font_size: 16,
               overlay_visible_count: 6, overlay_hold_visible_count: 3 },
             standard: { overlay_ui_scale: 100, overlay_font_size: 22, overlay_name_font_size: 23,
-              overlay_badge_font_size: 14, overlay_stats_font_size: 20,
+              overlay_badge_font_size: 14, overlay_stats_font_size: 20, overlay_announcement_font_size: 22,
               overlay_visible_count: 10, overlay_hold_visible_count: 4 },
             large: { overlay_ui_scale: 112, overlay_font_size: 28, overlay_name_font_size: 30,
-              overlay_badge_font_size: 18, overlay_stats_font_size: 25,
+              overlay_badge_font_size: 18, overlay_stats_font_size: 25, overlay_announcement_font_size: 28,
               overlay_visible_count: 8, overlay_hold_visible_count: 4 },
           };
           const chosen = presets[mode];
@@ -1215,6 +1215,7 @@
           else if (mode === 'standard') previewWidth.value = 540;
           else previewWidth.value = 720;
           Object.assign(displayDraft, chosen);
+          announcementFontSizeDraft.value = chosen.overlay_announcement_font_size;
           displayDirty.value = true;
           await saveDisplay();
         }
