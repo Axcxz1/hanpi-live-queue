@@ -2140,6 +2140,15 @@ async def test_corrupt_and_legacy_undo_records_do_not_break_snapshot_or_actions(
         assert snap2["undo"]["available"] is True
         await act(c, "undo")
         assert "u_ok" not in (await entries(c))
+
+        # 3. JSON 合法但内部形状损坏（如引用了已删 state 列）：snapshot 降级且不拖垮服务
+        bad_shape = {"queue_entries": {}, "pending_payments": {}, "state": {"removed_col": [1, 2]}}
+        await sql(c, "INSERT OR REPLACE INTO undo_action (id, payload) VALUES (1, ?)", (json.dumps(bad_shape),))
+        snap3 = await c.snapshot()
+        assert snap3["undo"]["available"] is False
+        assert snap3["undo"]["reason"] == "撤销记录异常，已忽略"
+        await act(c, "add", uid="u_ok2", nickname="恢复水友", note="", amount="0")
+        assert (await entries(c))["u_ok2"]["nickname"] == "恢复水友"
     finally:
         await c.close()
 

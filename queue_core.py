@@ -1114,7 +1114,13 @@ class QueueCore:
 
     def _undo(self):
         record = self._undo_record()
-        problem = self._undo_problem(record)
+        try:
+            problem = self._undo_problem(record)
+        except (KeyError, IndexError, TypeError, ValueError, sqlite3.Error) as exc:
+            log.warning("撤销记录内部结构异常，已忽略", exc_info=True)
+            self.db.execute("DELETE FROM undo_action WHERE id=1")
+            self._undo_cache = None
+            raise QueueError("撤销记录异常，已忽略") from exc
         if problem:
             raise QueueError(problem)
         # 先移除所有受影响行，再恢复，以免服务位唯一索引发生暂态冲突。
@@ -1170,7 +1176,14 @@ class QueueCore:
             item["number"] = f"保{number}"
         present = ([serving] if serving else []) + main
         undo = self._undo_record()
-        undo_problem = self._undo_problem(undo)
+        try:
+            undo_problem = self._undo_problem(undo)
+        except (KeyError, IndexError, TypeError, ValueError, sqlite3.Error):
+            log.warning("撤销记录内部结构异常，已忽略", exc_info=True)
+            self.db.execute("DELETE FROM undo_action WHERE id=1")
+            self._undo_cache = None
+            undo = None
+            undo_problem = "撤销记录异常，已忽略"
         return {
             "instance_id": self.instance_id, "revision": state["revision"],
             "accepting": bool(state["accepting"]),
