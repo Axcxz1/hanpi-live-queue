@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>直播排队 · OBS 展示</title>
+  <script src="/static/vue.global.prod.js"></script>
+  <script src="/static/common.js"></script>
+  <style>
+    [v-cloak] { display: none; }
+    .min-w-0 { min-width: 0; }
+    html, body { margin: 0; background: transparent !important; }
+    body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: #f1f5f9; -webkit-font-smoothing: antialiased; }
+
+    /* 默认主题：星梦冰蓝（头像定制：星夜蓝紫渐变 × 亮冰蓝描边 × 樱粉柔光 × 暖金星光） */
+    .overlay {
+      --panel-alpha: 0.90;
+      --panel-radius: 18px;
+      --text-main: #f8fbff;
+      --empty-color: #dbeafe;
+      --panel-bg: linear-gradient(135deg, rgba(48, 52, 114, var(--panel-alpha)), rgba(70, 48, 108, var(--panel-alpha)));
+      --panel-border: rgba(147, 229, 255, 0.72);
+      --panel-shadow: 0 8px 26px rgba(20, 18, 58, 0.38), 0 0 14px rgba(147, 229, 255, 0.16), inset 0 1px 0 rgba(224, 247, 255, 0.34);
+      --announce-bg: linear-gradient(110deg, rgba(64, 54, 128, var(--panel-alpha)), rgba(132, 62, 112, var(--panel-alpha)));
+      --announce-border: rgba(253, 164, 175, 0.80);
+      --announce-text: #f0f9ff;
+      --stats-accent: #93e5ff;
+      --stats-pink: #fda4af;
+      --serving-bg: linear-gradient(125deg, rgba(84, 56, 134, var(--panel-alpha)), rgba(124, 62, 104, var(--panel-alpha)) 55%, rgba(138, 96, 56, var(--panel-alpha)));
+      --serving-border: rgba(253, 230, 138, 0.95);
+      --serving-glow: 0 0 24px rgba(253, 230, 138, 0.30), inset 5px 0 0 #fde68a, inset 0 1px 0 rgba(255, 250, 230, 0.35);
+      --serving-label: #fde68a;
+      --serving-dot: #fda4af;
+      --number-color: #bae6fd;
+      --note-color: #dbeafe;
+      --amount-color: #fde68a;
+      --governor-bar: #fbbf24;
+      --governor-badge-bg: linear-gradient(135deg, #dc2626, #f59e0b);
+      --governor-badge-fg: #fffbeb;
+      --admiral-bar: #c084fc;
+      --admiral-badge-bg: linear-gradient(135deg, #7c3aed, #a855f7);
+      --admiral-badge-fg: #ffffff;
+      --captain-bar: #7dd3fc;
+      --captain-badge-bg: linear-gradient(135deg, #0ea5e9, #6366f1);
+      --captain-badge-fg: #ffffff;
+      --gift-bar: #fb7185;
+      --gift-badge-bg: linear-gradient(135deg, #f43f5e, #a855f7);
+      --gift-badge-fg: #ffffff;
+      --free-badge-bg: rgba(224, 242, 254, 0.22);
+      --free-badge-fg: #e0f2fe;
+      --hold-title: #fbcfe8;
+      --hold-row-bg: rgba(30, 32, 76, 0.56);
+      --hold-row-border: rgba(186, 230, 253, 0.30);
+      --divider: rgba(253, 164, 175, 0.65);
+      width: 100%;
+      max-width: 100%;
+      padding: calc(10px * var(--ui-scale, 1));
+      box-sizing: border-box;
+      color: var(--text-main);
+    }
+
+    /* 极简毛玻璃（清透雪白浅色玻璃，高辨识度反差） */
+    .overlay[data-theme="glass"] {
+      --panel-radius: 16px;
+      --text-main: #0f172a;
+      --empty-color: #475569;
+      --panel-bg: rgba(248, 250, 252, var(--panel-alpha));
+      --panel-border: rgba(148, 163, 184, 0.58);
+      --panel-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --announce-bg: rgba(241, 245, 249, var(--panel-alpha));
+      --announce-border: rgba(14, 165, 233, 0.52);
+      --announce-text: #0f172a;
+      --announce-stroke: rgba(255, 255, 255, 0.62);
+      --announce-shadow: rgba(15, 23, 42, 0.16);
+      --stats-accent: #0284c7;
+      --stats-pink: #64748b;
+      --serving-bg: linear-gradient(125deg, rgba(254, 249, 195, var(--panel-alpha)), rgba(255, 255, 255, var(--panel-alpha)));
+      --serving-border: rgba(245, 158, 11, 0.88);
+      --serving-glow: 0 6px 20px rgba(245, 158, 11, 0.20), inset 5px 0 0 #f59e0b;
+      --serving-label: #b45309;
+      --serving-dot: #10b981;
+      --number-color: #334155;
+      --note-color: #475569;
+      --amount-color: #b45309;
+      --captain-bar: #0284c7;
+      --captain-badge-bg: linear-gradient(135deg, #0284c7, #2563eb);
+      --captain-badge-fg: #ffffff;
+      --gift-bar: #9333ea;
+      --gift-badge-bg: linear-gradient(135deg, #9333ea, #db2777);
+      --gift-badge-fg: #ffffff;
+      --free-badge-bg: rgba(15, 23, 42, 0.09);
+      --free-badge-fg: #334155;
+      --hold-title: #334155;
+      --hold-row-bg: rgba(226, 232, 240, 0.68);
+      --hold-row-border: rgba(148, 163, 184, 0.42);
+      --divider: rgba(100, 116, 139, 0.45);
+    }
+
+    /* 暗夜赛博（纯黑科技底 + 锐利 6px 切角 + 高饱和霓虹青/洋红发光） */
+    .overlay[data-theme="cyber"] {
+      --panel-radius: 6px;
+      --text-main: #ecfeff;
+      --empty-color: #67e8f9;
+      --panel-bg: rgba(5, 8, 18, var(--panel-alpha));
+      --panel-border: rgba(0, 240, 255, 0.78);
+      --panel-shadow: 0 0 18px rgba(0, 240, 255, 0.18), inset 0 0 12px rgba(0, 240, 255, 0.08);
+      --announce-bg: linear-gradient(90deg, rgba(0, 44, 62, var(--panel-alpha)), rgba(58, 8, 52, var(--panel-alpha)));
+      --announce-border: rgba(255, 46, 151, 0.88);
+      --announce-text: #67e8f9;
+      --stats-accent: #00f0ff;
+      --stats-pink: #ff2e97;
+      --serving-bg: linear-gradient(120deg, rgba(0, 56, 72, var(--panel-alpha)), rgba(64, 10, 56, var(--panel-alpha)));
+      --serving-border: #00f0ff;
+      --serving-glow: 0 0 26px rgba(0, 240, 255, 0.36), inset 5px 0 0 #ff2e97;
+      --serving-label: #00f0ff;
+      --serving-dot: #ff2e97;
+      --number-color: #00f0ff;
+      --note-color: #a5f3fc;
+      --amount-color: #ff77c8;
+      --captain-bar: #00f0ff;
+      --captain-badge-bg: linear-gradient(90deg, #00c6ff, #0072ff);
+      --captain-badge-fg: #ffffff;
+      --gift-bar: #ff2e97;
+      --gift-badge-bg: linear-gradient(90deg, #ff2e97, #9d00ff);
+      --gift-badge-fg: #ffffff;
+      --free-badge-bg: rgba(0, 240, 255, 0.14);
+      --free-badge-fg: #a5f3fc;
+      --hold-title: #00f0ff;
+      --hold-row-bg: rgba(0, 24, 42, 0.65);
+      --hold-row-border: rgba(0, 240, 255, 0.38);
+      --divider: rgba(255, 46, 151, 0.65);
+    }
+
+    /* 暖金电竞（黑曜石渐变底 + 香槟金边框 + 鎏金高光） */
+    .overlay[data-theme="gold"] {
+      --panel-radius: 10px;
+      --text-main: #fffbeb;
+      --empty-color: #fde68a;
+      --panel-bg: linear-gradient(135deg, rgba(32, 25, 16, var(--panel-alpha)), rgba(15, 12, 9, var(--panel-alpha)));
+      --panel-border: rgba(245, 196, 81, 0.72);
+      --panel-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(254, 240, 138, 0.28);
+      --announce-bg: linear-gradient(90deg, rgba(78, 54, 16, var(--panel-alpha)), rgba(32, 23, 12, var(--panel-alpha)));
+      --announce-border: rgba(251, 191, 36, 0.88);
+      --announce-text: #fef08a;
+      --stats-accent: #fbbf24;
+      --stats-pink: #f59e0b;
+      --serving-bg: linear-gradient(125deg, rgba(118, 80, 18, var(--panel-alpha)), rgba(48, 34, 14, var(--panel-alpha)));
+      --serving-border: #fcd34d;
+      --serving-glow: 0 0 26px rgba(251, 191, 36, 0.36), inset 5px 0 0 #fcd34d;
+      --serving-label: #fef08a;
+      --serving-dot: #fbbf24;
+      --number-color: #fbbf24;
+      --note-color: #e7d7b9;
+      --amount-color: #fef08a;
+      --captain-bar: #38bdf8;
+      --captain-badge-bg: linear-gradient(135deg, #0369a1, #0284c7);
+      --captain-badge-fg: #ffffff;
+      --gift-bar: #fbbf24;
+      --gift-badge-bg: linear-gradient(135deg, #d97706, #b45309);
+      --gift-badge-fg: #fffbeb;
+      --free-badge-bg: rgba(251, 191, 36, 0.16);
+      --free-badge-fg: #fde68a;
+      --hold-title: #fcd34d;
+      --hold-row-bg: rgba(46, 36, 20, 0.64);
+      --hold-row-border: rgba(251, 191, 36, 0.36);
+      --divider: rgba(251, 191, 36, 0.55);
+    }
+
+    .panel {
+      background: var(--panel-bg);
+      border: 1.5px solid var(--panel-border);
+      border-radius: var(--panel-radius);
+      box-shadow: var(--panel-shadow);
+    }
+    .overlay[data-theme="glass"] .panel {
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .announcement {
+      overflow: hidden;
+      padding: 0.35em 0;
+      margin-bottom: 10px;
+      background: var(--announce-bg);
+      border-color: var(--announce-border);
+      color: var(--announce-text);
+      font-size: var(--announce-font-size, 22px);
+      line-height: 1.35;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      text-shadow:
+        -1px -1px 0 var(--announce-stroke, rgba(6, 10, 26, 0.90)),
+         1px -1px 0 var(--announce-stroke, rgba(6, 10, 26, 0.90)),
+        -1px  1px 0 var(--announce-stroke, rgba(6, 10, 26, 0.90)),
+         1px  1px 0 var(--announce-stroke, rgba(6, 10, 26, 0.90)),
+         0    2px 6px var(--announce-shadow, rgba(0, 0, 0, 0.80));
+    }
+    .ticker-track { display: flex; width: max-content; animation: ticker var(--duration, 30s) linear infinite; }
+    .ticker-copy { flex: none; min-width: min(680px, 90vw); padding-right: 80px; box-sizing: border-box; white-space: pre; }
+    @keyframes ticker { to { transform: translateX(-50%); } }
+
+    .stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: calc(6px * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));
+      align-items: center;
+      padding: calc(10px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1));
+      margin-bottom: calc(9px * var(--ui-scale, 1));
+      font-weight: 700;
+      font-size: var(--stats-font-size, calc(22px * var(--font-scale, 1)));
+    }
+    .stats-star { color: var(--stats-pink); font-size: 0.85em; }
+    .stats b { color: var(--stats-accent); }
+    .stats .divider { color: var(--divider); font-weight: 400; }
+
+    .row {
+      display: grid;
+      grid-template-columns: calc(48px * var(--font-scale, 1) * var(--ui-scale, 1)) minmax(0, 1fr);
+      gap: calc(8px * var(--ui-scale, 1));
+      padding: calc(11px * var(--font-scale, 1) * var(--ui-scale, 1)) calc(14px * var(--ui-scale, 1));
+      margin-top: calc(7px * var(--ui-scale, 1));
+      position: relative;
+    }
+    .row.tier-governor { box-shadow: var(--panel-shadow), inset 4px 0 0 var(--governor-bar); }
+    .row.tier-admiral { box-shadow: var(--panel-shadow), inset 4px 0 0 var(--admiral-bar); }
+    .row.tier-captain { box-shadow: var(--panel-shadow), inset 3px 0 0 var(--captain-bar); }
+    .row.tier-gift { box-shadow: var(--panel-shadow), inset 3px 0 0 var(--gift-bar); }
+
+    .serving {
+      border-color: var(--serving-border);
+      background: var(--serving-bg);
+      box-shadow: var(--serving-glow);
+      animation: serving-breathe 3.6s ease-in-out infinite;
+    }
+    @keyframes serving-breathe {
+      0%, 100% { border-color: var(--serving-border); }
+      50% { border-color: rgba(255, 255, 255, 0.92); }
+    }
+    .number { font-size: calc(26px * var(--font-scale, 1)); font-weight: 800; color: var(--number-color); align-self: center; text-align: center; }
+    .serving .number { color: var(--serving-label); }
+
+    .identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .badge {
+      flex: none;
+      border-radius: 6px;
+      font-size: var(--badge-font-size, calc(14px * var(--font-scale, 1)));
+      font-weight: 700;
+      line-height: calc(var(--badge-font-size, calc(14px * var(--font-scale, 1))) * 1.65);
+      padding: 0 calc(var(--badge-font-size, calc(14px * var(--font-scale, 1))) * 0.55);
+      background: var(--free-badge-bg);
+      color: var(--free-badge-fg);
+      letter-spacing: 0.3px;
+    }
+    .badge.governor { background: var(--governor-badge-bg); color: var(--governor-badge-fg); box-shadow: 0 2px 10px rgba(245, 158, 11, 0.38); }
+    .badge.admiral { background: var(--admiral-badge-bg); color: var(--admiral-badge-fg); box-shadow: 0 2px 10px rgba(147, 51, 234, 0.34); }
+    .badge.captain { background: var(--captain-badge-bg); color: var(--captain-badge-fg); box-shadow: 0 2px 8px rgba(14, 165, 233, 0.25); }
+    .badge.gift { background: var(--gift-badge-bg); color: var(--gift-badge-fg); box-shadow: 0 2px 8px rgba(219, 39, 119, 0.25); }
+    .amount { flex: none; font-size: calc(var(--badge-font-size, 14px) * 1.15); color: var(--amount-color); font-weight: 800; }
+    .nickname { font-size: var(--name-font-size, calc(23px * var(--font-scale, 1))); font-weight: 800; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .note { margin: calc(5px * var(--font-scale, 1)) 0 0; color: var(--note-color); font-size: calc(17px * var(--font-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: calc(var(--badge-font-size, 14px) * 0.9);
+      font-weight: 700;
+      color: var(--serving-label);
+      letter-spacing: 2px;
+      margin-bottom: 4px;
+    }
+    .live-dot {
+      width: calc(var(--badge-font-size, 14px) * 0.58);
+      height: calc(var(--badge-font-size, 14px) * 0.58);
+      border-radius: 50%;
+      background: var(--serving-dot);
+      box-shadow: 0 0 8px var(--serving-dot);
+      animation: live-pulse 1.8s ease-in-out infinite;
+    }
+    @keyframes live-pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(0.7); opacity: 0.55; }
+    }
+
+    .empty { padding: 18px; margin-top: 7px; text-align: center; color: var(--empty-color); font-size: calc(18px * var(--font-scale, 1)); }
+
+    .hold { margin-top: calc(10px * var(--ui-scale, 1)); padding: calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1)); }
+    .hold h2 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: calc(17px * var(--font-scale, 1));
+      font-weight: 700;
+      color: var(--hold-title);
+      margin: 0 0 calc(6px * var(--ui-scale, 1));
+    }
+    .hold .row {
+      padding: calc(7px * var(--font-scale, 1) * var(--ui-scale, 1)) calc(10px * var(--ui-scale, 1));
+      margin: 0;
+      grid-template-columns: calc(46px * var(--font-scale, 1) * var(--ui-scale, 1)) minmax(0, 1fr);
+      border-radius: 11px;
+      background: var(--hold-row-bg);
+      border: 1px solid var(--hold-row-border);
+      box-shadow: none;
+    }
+    .hold .row.tier-governor { box-shadow: inset 4px 0 0 var(--governor-bar); }
+    .hold .row.tier-admiral { box-shadow: inset 4px 0 0 var(--admiral-bar); }
+    .hold .row.tier-captain { box-shadow: inset 3px 0 0 var(--captain-bar); }
+    .hold .row.tier-gift { box-shadow: inset 3px 0 0 var(--gift-bar); }
+    .hold .number { font-size: calc(18px * var(--font-scale, 1)); }
+    .hold .nickname { font-size: calc(var(--name-font-size, calc(23px * var(--font-scale, 1))) * 0.82); }
+    .hold .note { font-size: calc(15px * var(--font-scale, 1)); margin-top: 3px; }
+    .hold .badge { font-size: calc(var(--badge-font-size, calc(14px * var(--font-scale, 1))) * 0.88); line-height: calc(var(--badge-font-size, 14px) * 1.5); }
+    .hold .amount { font-size: calc(var(--badge-font-size, 14px) * 1.0); }
+
+    .connection { margin-top: 8px; padding: 8px 12px; color: #fde68a; font-size: calc(14px * var(--font-scale, 1)); }
+
+    .queue-viewport { overflow-y: auto; scrollbar-width: none; overflow-anchor: none; }
+    .queue-viewport::-webkit-scrollbar { display: none; }
+    .queue-viewport.is-scrolling {
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 calc(100% - 18px), transparent 100%);
+    }
+    .queue-track { display: flex; flex-direction: column; gap: 7px; }
+    .queue-track .row { margin: 0; height: max(calc(68px * var(--font-scale, 1) * var(--ui-scale, 1)), calc(var(--name-font-size, 23px) * 1.45 + 26px * var(--ui-scale, 1))); flex: none; box-sizing: border-box; align-items: center; }
+    .hold .queue-track .row { height: calc(72px * var(--font-scale, 1)); }
+    .overlay > .queue-viewport { margin-top: 7px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ticker-track, .serving, .live-dot { animation: none; }
+      .ticker-copy[aria-hidden] { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app" v-cloak>
+  <main class="overlay" :data-theme="s.display.theme || 'starlight'" :style="{ '--font-scale': s.display.font_size / 23, '--ui-scale': (s.display.ui_scale ?? 100) / 100, '--name-font-size': (s.display.name_font_size ?? s.display.font_size ?? 23) + 'px', '--badge-font-size': (s.display.badge_font_size ?? 14) + 'px', '--stats-font-size': (s.display.stats_font_size ?? 22) + 'px', '--announce-font-size': (s.display.announcement_font_size ?? 22) + 'px', '--panel-alpha': (s.display.opacity ?? 90) / 100 }">
+    <section v-if="s.announcement" class="panel announcement" aria-label="排队说明">
+      <div class="ticker-track" :style="{ '--duration': Math.max(24, s.announcement.length * .4) + 's' }">
+        <span class="ticker-copy">{{ s.announcement }}</span>
+        <span class="ticker-copy" aria-hidden="true">{{ s.announcement }}</span>
+      </div>
+    </section>
+
+    <header class="panel stats">
+      <span class="stats-star" aria-hidden="true">✦</span>
+      <template v-if="s.guard_stats && (s.guard_stats.governor || s.guard_stats.admiral)">
+        <span v-if="s.guard_stats.governor">总督：<b>{{ s.guard_stats.governor }}</b></span>
+        <span v-if="s.guard_stats.admiral">提督：<b>{{ s.guard_stats.admiral }}</b></span>
+        <span>舰长：<b>{{ s.guard_stats.captain }}</b></span>
+      </template>
+      <span v-else>舰长：<b>{{ s.stats.captain }}</b> 人</span>
+      <span class="divider">|</span>
+      <span>礼物/SC：<b>{{ s.stats.gift }}</b> 人</span>
+    </header>
+
+    <article v-if="s.serving" class="panel row serving">
+      <div class="number">1</div>
+      <div class="min-w-0">
+        <div class="label"><span class="live-dot" aria-hidden="true"></span>正在服务</div>
+        <div class="identity">
+          <span class="badge" :class="tierClass(s.serving.tier, s.serving.guard_level)">{{ tierName(s.serving.tier, s.serving.guard_level) }}</span>
+          <span v-if="s.serving.effective_amount !== '0'" class="amount">¥{{ s.serving.effective_amount }}</span>
+          <span class="nickname">{{ s.serving.nickname }}</span>
+        </div>
+        <p v-if="s.serving.note" class="note">{{ s.serving.note }}</p>
+      </div>
+    </article>
+    <div v-else-if="s.main.length" class="panel empty">等待主播开始服务</div>
+
+    <div class="queue-viewport" v-auto-scroll="{ visible_count: s.display.visible_count, scroll_speed: s.display.scroll_speed }"><div class="queue-track">
+    <article v-for="entry in s.main" :key="entry.cycle_id" class="panel row" :class="'tier-' + tierClass(entry.tier, entry.guard_level)">
+      <div class="number">{{ entry.number }}</div>
+      <div class="min-w-0">
+        <div class="identity">
+          <span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
+          <span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span>
+          <span class="nickname">{{ entry.nickname }}</span>
+        </div>
+        <p v-if="entry.note" class="note">{{ entry.note }}</p>
+      </div>
+    </article>
+    </div></div>
+    <div v-if="ready && !s.serving && !s.main.length" class="panel empty">当前暂无排队</div>
+
+    <section v-if="s.display.show_hold_queue_on_overlay && s.hold.length" class="panel hold">
+      <h2><span class="stats-star" aria-hidden="true">✦</span>{{ s.display.hold_title || '付费保留队列' }}（{{ s.hold.length }} 人）</h2>
+      <div class="queue-viewport" v-auto-scroll="{ visible_count: s.display.hold_visible_count ?? s.display.visible_count, scroll_speed: s.display.scroll_speed }"><div class="queue-track">
+      <article v-for="entry in s.hold" :key="entry.cycle_id" class="row" :class="'tier-' + tierClass(entry.tier, entry.guard_level)">
+        <div class="number">{{ entry.number }}</div>
+        <div class="min-w-0">
+          <div class="identity">
+            <span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
+            <span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span>
+            <span class="nickname">{{ entry.nickname }}</span>
+          </div>
+          <p v-if="entry.note" class="note">{{ entry.note }}</p>
+        </div>
+      </article>
+      </div></div>
+    </section>
+    <p v-if="!connected && (ready || error)" class="panel connection">
+      {{ error || '连接中断，3 秒后自动重连；当前显示上次快照' }}
+    </p>
+  </main>
+  </div>
+  <script>
+    // CSS transforms work in embedded/off-screen browser sources where
+    // scripted scrollTop/requestAnimationFrame may be throttled or ignored.
+    let scrollAnimationId = 0;
+    const autoScroll = {
+      mounted(el, binding) {
+        const track = el.firstElementChild;
+        const name = 'queue-scroll-' + (++scrollAnimationId);
+        const style = document.createElement('style');
+        document.head.appendChild(style);
+        const state = el._queueScroll = { settings: binding.value, signature: '' };
+        const setScrolling = active => {
+          if (el.classList && el.classList.toggle) el.classList.toggle('is-scrolling', active);
+        };
+        const layout = () => {
+          const row = track.firstElementChild;
+          if (!row) {
+            el.style.maxHeight = '';
+            track.style.animation = 'none';
+            setScrolling(false);
+            state.signature = '';
+            return;
+          }
+          const count = state.settings.visible_count;
+          el.style.maxHeight = (row.getBoundingClientRect().height * count + 7 * (count - 1)) + 'px';
+          const rawDistance = track.offsetHeight - el.clientHeight;
+          const distance = rawDistance > 1 ? rawDistance : 0;
+          const speed = state.settings.scroll_speed;
+          const signature = distance + ':' + speed;
+          if (signature === state.signature) return;
+          state.signature = signature;
+          track.style.animation = 'none';
+          el.scrollTop = 0;
+          const scrolling = distance > 0 && speed > 0;
+          el.style.overflowY = scrolling ? 'hidden' : 'auto';
+          setScrolling(scrolling);
+          if (!scrolling) { style.textContent = ''; return; }
+          const duration = 2 * distance / speed + 3;
+          const pause = 150 / duration;
+          style.textContent = '@keyframes ' + name + '{0%,' + pause +
+            '%{transform:translateY(0)}50%,' + (50 + pause) +
+            '%{transform:translateY(-' + distance + 'px)}100%{transform:translateY(0)}}';
+          // Restart only when geometry/speed changes, not for unrelated snapshots.
+          void track.offsetHeight;
+          track.style.animation = name + ' ' + duration + 's linear infinite';
+        };
+        state.layout = layout;
+        state.style = style;
+        if (typeof ResizeObserver !== 'undefined') {
+          state.observer = new ResizeObserver(layout);
+          state.observer.observe(track);
+          state.observer.observe(el);
+        }
+        // Older embedded engines may not implement ResizeObserver.
+        state.timer = setInterval(layout, 1000);
+        layout();
+      },
+      updated(el, binding) { el._queueScroll.settings = binding.value; el._queueScroll.layout(); },
+      unmounted(el) {
+        const state = el._queueScroll;
+        clearInterval(state.timer);
+        if (state.observer) state.observer.disconnect();
+        state.style.remove();
+      },
+    };
+    Vue.createApp({
+      directives: { autoScroll },
+      setup() {
+        const queue = LiveQueue.useQueue();
+        return { s: queue.snapshot, connected: queue.connected,
+          ready: queue.ready, error: queue.error,
+          tierName: LiveQueue.tierName, tierClass: LiveQueue.tierClass };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

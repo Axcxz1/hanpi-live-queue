@@ -1,0 +1,352 @@
+"""B 站网页直连适配器（bilibili_web）的纯离线回归测试，不访问外网。"""
+import asyncio
+import json
+import sys
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from adapters import bilibili, bilibili_web
+from adapters.bilibili import HEADER, packet, unpack_packets
+from adapters.bilibili_web import BilibiliWebAdapter, sign_wbi_params, wbi_mixin_key
+
+
+@pytest.fixture
+def web_adapter():
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": "101",
+        "sessdata": "offline-secret-sessdata",
+        "buvid3": "offline-buvid3",
+    })
+    adapter.room_id = 200100
+    adapter.anchor_uid = 999888
+    return adapter
+
+
+def wire(operation, body=b"", version=1):
+    return HEADER.pack(16 + len(body), 16, version, operation, 1) + body
+
+
+def test_wbi_mixin_key_and_signing_deterministic():
+    img_url = "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png"
+    sub_url = "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+    mixin = wbi_mixin_key(img_url, sub_url)
+    assert mixin == "ea1db124af3c7062474693fa704f4ff8"
+    signed = sign_wbi_params({"id": 200100, "type": 0, "note": "a!b'c(d)*"}, mixin, ts=1700000000)
+    assert signed["wts"] == "1700000000"
+    assert signed["note"] == "abcd"
+    assert len(signed["w_rid"]) == 32
+
+
+def test_protover3_brotli_lazy_import_and_size_limit(monkeypatch):
+    inner = wire(5, b'{"cmd":"DANMU_MSG"}', 0)
+
+    class FakeDecompressor:
+        def __init__(self, payload, finished=True):
+            self._payload = payload
+            self._finished = finished
+
+        def process(self, data, limit=None):
+            return self._payload
+
+        def is_finished(self):
+            return self._finished
+
+    # 1) 正常解压（模拟 brotli 模块）
+    fake_mod = SimpleNamespace(Decompressor=lambda: FakeDecompressor(inner, True))
+    monkeypatch.setitem(sys.modules, "brotli", fake_mod)
+    assert list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=True)) == [
+        (5, b'{"cmd":"DANMU_MSG"}')
+    ]
+    # allow_brotli=False 保持原协议严格拒绝 version=3
+    with pytest.raises(ValueError, match="不支持的平台协议版本"):
+        list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=False))
+
+    # 2) 解压炸弹 / 未结束拦截
+    bomb_mod = SimpleNamespace(Decompressor=lambda: FakeDecompressor(b"x" * 200, False))
+    monkeypatch.setitem(sys.modules, "brotli", bomb_mod)
+    with pytest.raises(ValueError, match="Brotli"):
+        list(unpack_packets(wire(5, b"bomb", 3), allow_brotli=True))
+
+    # 3) 缺少 brotli 依赖时给出明确安装提示
+    monkeypatch.setitem(sys.modules, "brotli", None)
+    monkeypatch.setitem(sys.modules, "brotlicffi", None)
+    with pytest.raises(ValueError, match="pip install brotli"):
+        list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=True))
+
+
+def test_normalize_danmu_queue_cancel_room_medal_and_guard(web_adapter):
+    # 本房粉丝牌（info[0][15]）+ 提督 + 排队备注
+    msg_own_room = {
+        "cmd": "DANMU_MSG:4:0:2:2:2:0",
+        "info": [
+            [0, 1, 25, 16777215, 1700000000000, 0, 0, "", 0, 0, 0, "", 0, "{}", "{}", {
+                "extra": json.dumps({"id_str": "dm-ext-1"}),
+                "user": {
+                    "medal": {"ruid": 999888, "level": 12, "is_light": 1, "guard_level": 2},
+                },
+            }],
+            "排队　上单位置",
+            [123456, "小王"],
+            [],
+            [], [], [], 2,
+        ],
+    }
+    ev = web_adapter.normalize(msg_own_room)
+    assert ev is not None and ev.kind == "danmaku"
+    assert ev.uid == "123456" and ev.nickname == "小王"
+    assert ev.event_id == "dm-ext-1"
+    assert ev.guard_level == 2 and ev.fans_medal_level == 12 and ev.fans_medal_wearing is True
+
+    # 佩戴的是别家主播的粉丝牌（ruid != 999888）-> 不算本房粉丝牌
+    msg_other_room = {
+        "cmd": "DANMU_MSG",
+        "info": [
+            [0, 1, 25, 16777215, 1700000001000],
+            "排队",
+            [654321, "路人"],
+            [20, "别家牌子", "别家主播", 888888, 0, "", 0, 0, 0, 0, 0, 1, 777777],
+            [], [], [], 0,
+        ],
+    }
+    ev_other = web_adapter.normalize(msg_other_room)
+    assert ev_other.fans_medal_level == 0 and ev_other.fans_medal_wearing is False
+
+    # 经典 info[3] 本房灯牌 + 自助退队指令
+    msg_cancel = {
+        "cmd": "DANMU_MSG",
+        "info": [
+            [0, 1, 25, 16777215, 1700000002000],
+            "退队 ",
+            [123456, "小王"],
+            [5, "本房牌", "主播", 200100, 0, "", 0, 0, 0, 0, 3, 1, 999888],
+            [], [], [], 3,
+        ],
+    }
+    ev_cancel = web_adapter.normalize(msg_cancel)
+    assert ev_cancel is not None and ev_cancel.text == "退队 "
+    assert ev_cancel.fans_medal_level == 5 and ev_cancel.fans_medal_wearing is True and ev_cancel.guard_level == 3
+
+    # 未登录匿名打码（uid=0）优雅跳过并节流告警，不污染队列
+    msg_anon = {"cmd": "DANMU_MSG", "info": [[], "排队", [0, "观***"]]}
+    assert web_adapter.normalize(msg_anon) is None
+
+    # 普通闲聊忽略
+    msg_chat = {"cmd": "DANMU_MSG", "info": [[], "排队要等多久", [123456, "小王"]]}
+    assert web_adapter.normalize(msg_chat) is None
+
+
+def test_normalize_gift_guard_and_super_chat(web_adapter):
+    # 银瓜子免费礼物忽略
+    assert web_adapter.normalize({
+        "cmd": "SEND_GIFT",
+        "data": {"coin_type": "silver", "uid": 100, "uname": "A", "price": 100, "num": 1},
+    }) is None
+
+    # 金瓜子付费礼物
+    gift = web_adapter.normalize({
+        "cmd": "SEND_GIFT",
+        "data": {"coin_type": "gold", "uid": 100, "uname": "金主", "total_coin": 6600,
+                 "price": 3300, "num": 2, "tid": "gift-tid-1", "guard_level": 0},
+    })
+    assert gift.kind == "gift" and gift.paid and gift.amount_milli == 6600
+    assert gift.uid == "100" and gift.event_id == "gift-tid-1"
+
+    # 上舰（总督 1 / 提督 2 / 舰长 3）
+    guard = web_adapter.normalize({
+        "cmd": "GUARD_BUY",
+        "data": {"uid": 200, "username": "大总督", "guard_level": 1,
+                 "price": 19998000, "num": 1, "start_time": 1700000000},
+    })
+    assert guard.kind == "guard" and guard.guard_level == 1 and guard.amount_milli == 19998000
+
+    # SC（price 单位为元 -> *1000 milli）
+    sc = web_adapter.normalize({
+        "cmd": "SUPER_CHAT_MESSAGE",
+        "data": {
+            "id": 998877, "uid": 300, "price": 50, "message": "来把大乱斗",
+            "user_info": {"uname": "SC大佬", "guard_level": 3},
+            "medal_info": {"target_id": 999888, "anchor_roomid": 200100,
+                           "medal_level": 9, "is_lighted": 1},
+        },
+    })
+    assert sc.kind == "super_chat" and sc.paid and sc.amount_milli == 50000
+    assert sc.text == "来把大乱斗" and sc.guard_level == 3
+    assert sc.fans_medal_level == 9 and sc.fans_medal_wearing is True and sc.event_id == "998877"
+
+
+@pytest.mark.asyncio
+async def test_fetch_session_info_and_risk_control_never_leaks_sessdata():
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": 101, "sessdata": "top-secret-sessdata-xyz",
+    })
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append(request.url.path)
+        if request.url.path.endswith("/room_init"):
+            return httpx.Response(200, json={"code": 0, "data": {"room_id": 200100, "uid": 999888}})
+        if request.url.path.endswith("/nav"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "isLogin": True, "mid": 555666,
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                },
+            }})
+        if request.url.path.endswith("/spi"):
+            return httpx.Response(200, json={"code": 0, "data": {"b_3": "auto-buvid3"}})
+        if request.url.path.endswith("/getDanmuInfo"):
+            assert "w_rid" in request.url.params and "wts" in request.url.params
+            return httpx.Response(200, json={"code": 0, "data": {
+                "token": "dm-token-ok",
+                "host_list": [{"host": "tx-gz-live.example", "wss_port": 443}],
+            }})
+        raise AssertionError(f"unexpected {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
+        token, links = await adapter._fetch_session_info(client)
+    assert adapter.room_id == 200100 and adapter.anchor_uid == 999888
+    assert adapter.uid == 555666 and adapter.buvid3 == "auto-buvid3"
+    assert token == "dm-token-ok" and links == ["wss://tx-gz-live.example:443/sub"]
+
+    # -352 风控错误：明确报错且不泄露 sessdata
+    def risk_handler(request: httpx.Request):
+        if request.url.path.endswith("/getDanmuInfo"):
+            return httpx.Response(200, json={"code": -352, "message": "risk top-secret-sessdata-xyz"})
+        return handler(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(risk_handler), trust_env=False) as client:
+        with pytest.raises(RuntimeError, match="-352") as caught:
+            await adapter._fetch_session_info(client)
+    assert "top-secret-sessdata-xyz" not in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_web_read_handles_zlib_packet_and_config_rejects_bad_room():
+    assert bilibili_web.parse_room_id("1716071181") == 1716071181
+    assert bilibili_web.parse_room_id("https://live.bilibili.com/1716071181?broadcast_type=0") == 1716071181
+    assert bilibili_web.parse_room_id("live.bilibili.com/h5/22637261") == 22637261
+    assert bilibili_web.parse_room_id("https://live.bilibili.com/blanc/101?liteVersion=true") == 101
+    with pytest.raises(ValueError, match="room_id"):
+        BilibiliWebAdapter(AsyncMock(), {"room_id": ""})
+    with pytest.raises(ValueError, match="room_id"):
+        BilibiliWebAdapter(AsyncMock(), {"room_id": -5})
+    with pytest.raises(ValueError, match="直播间链接"):
+        bilibili_web.parse_room_id("https://www.bilibili.com/video/BV123")
+
+    sink = AsyncMock(return_value={})
+    adapter = BilibiliWebAdapter(sink, {"room_id": 200100, "sessdata": "s"})
+    adapter.room_id = 200100
+    adapter.anchor_uid = 999888
+    dm = json.dumps({"cmd": "DANMU_MSG", "info": [[], "排队 测试", [111, "小明"]]}).encode()
+    compressed = wire(5, zlib.compress(wire(5, dm, 0)), 2)
+    frames = [packet(8, b'{"code":0}'), compressed, ConnectionError("done")]
+    with pytest.raises(ConnectionError):
+        await adapter._read(SimpleNamespace(recv=AsyncMock(side_effect=frames)), asyncio.Event())
+    sink.assert_awaited_once()
+    assert sink.call_args.args[0].uid == "111"
+
+
+@pytest.mark.asyncio
+async def test_qr_generate_and_poll_states_and_cross_domain_cookie():
+    def gen_handler(request: httpx.Request):
+        assert request.url.path.endswith("/qrcode/generate")
+        return httpx.Response(200, json={
+            "code": 0,
+            "data": {"url": "https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=qk123",
+                     "qrcode_key": "qk123"},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gen_handler), trust_env=False) as client:
+        key, url, svg = await bilibili_web.qr_generate(client=client)
+    assert key == "qk123"
+    assert "qk123" in url
+    assert svg.startswith("data:image/svg+xml;")
+
+    # 86101 waiting / 86090 scanned / 86038 expired
+    for code, expected in ((86101, "waiting"), (86090, "scanned"), (86038, "expired")):
+        def poll_state(request: httpx.Request, c=code):
+            assert request.url.params.get("qrcode_key") == "qk123"
+            return httpx.Response(200, json={"code": 0, "data": {"code": c, "message": "ok"}})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(poll_state), trust_env=False) as client:
+            res = await bilibili_web.qr_poll("qk123", client=client)
+        assert res["status"] == expected
+
+    # code=0 直接通过 Set-Cookie 返回 SESSDATA & DedeUserID
+    def poll_confirmed_cookie(request: httpx.Request):
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": {"code": 0, "url": ""}},
+            headers=[
+                ("set-cookie", "SESSDATA=qr_sess_direct; Path=/; HttpOnly"),
+                ("set-cookie", "buvid3=qr_buvid_1; Path=/"),
+                ("set-cookie", "DedeUserID=887766; Path=/"),
+            ],
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(poll_confirmed_cookie), trust_env=False) as client:
+        res = await bilibili_web.qr_poll("qk123", client=client)
+    assert res["status"] == "confirmed"
+    assert res["sessdata"] == "qr_sess_direct"
+    assert res["buvid3"] == "qr_buvid_1"
+    assert res["uid"] == 887766
+
+    # code=0 通过 crossDomain URL 参数返回 SESSDATA
+    def poll_confirmed_url(request: httpx.Request):
+        if request.url.path.endswith("/qrcode/poll"):
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {"code": 0, "url": "https://passport.biligame.com/x/passport-login/web/crossDomain?SESSDATA=qr_sess_url&DedeUserID=445566"},
+            })
+        return httpx.Response(200, json={"code": 0})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(poll_confirmed_url), trust_env=False) as client:
+        res2 = await bilibili_web.qr_poll("qk123", client=client)
+    assert res2["status"] == "confirmed"
+    assert res2["sessdata"] == "qr_sess_url"
+    assert res2["uid"] == 445566
+
+    # 多域同名 SESSDATA Cookie 不应抛出 httpx.CookieConflict，优先取 .bilibili.com
+    def poll_multi_domain_cookie(request: httpx.Request):
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": {"code": 0, "url": ""}},
+            headers=[
+                ("set-cookie", "SESSDATA=other_domain_val; Domain=.biligame.com; Path=/"),
+                ("set-cookie", "SESSDATA=bili_main_val; Domain=.bilibili.com; Path=/"),
+                ("set-cookie", "DedeUserID=778899; Domain=.bilibili.com; Path=/"),
+            ],
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(poll_multi_domain_cookie), trust_env=False) as client:
+        res3 = await bilibili_web.qr_poll("qk123", client=client)
+    assert res3["status"] == "confirmed"
+    assert res3["sessdata"] == "bili_main_val"
+    assert res3["uid"] == 778899
+
+
+def test_web_adapter_parses_blind_box_cost_output_and_names(web_adapter):
+    ev = web_adapter.normalize({
+        "cmd": "SEND_GIFT",
+        "data": {
+            "coin_type": "gold", "uid": 777, "uname": "盲盒老板",
+            "giftName": "棉花糖", "total_coin": 15000, "price": 15000, "num": 1,
+            "tid": "bb-tid-1", "guard_level": 0,
+            "blind_gift": {
+                "original_gift_name": "心动盲盒",
+                "original_gift_price": 15000,
+                "gift_tip_price": 50000,
+            },
+        },
+    })
+    assert ev.gift_name == "棉花糖"
+    assert ev.blind_gift_name == "心动盲盒"
+    assert ev.amount_milli == 15000
+    assert ev.blind_output_milli == 50000

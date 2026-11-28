@@ -1,0 +1,25 @@
+{
+  "host": "127.0.0.1",
+  "port": 8000,
+  "database_path": "queue.db",
+  "adapter": "mock",
+  "min_gift_price": 5.0,
+  "max_note_length": 15,
+  "show_hold_queue_on_overlay": true,
+  "overlay_main_limit": 12,
+  "idle_shutdown_seconds": 0,
+  "admin_token": "CHANGE_ME",
+  "overlay_token": "CHANGE_ME_TOO",
+  "public_base_url": "",
+  "bilibili": {
+    "app_id": "",
+    "access_key_id": "",
+    "access_key_secret": "",
+    "identity_code": ""
+  },
+  "bilibili_web": {
+    "room_id": "",
+    "sessdata": "",
+    "buvid3": ""
+  }
+}

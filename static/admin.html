@@ -1,0 +1,1347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/jpeg" href="/static/author-avatar.jpg">
+  <title>憨批排队机 · 主播控制台</title>
+  <script src="/static/vue.global.prod.js"></script>
+  <script src="/static/common.js"></script>
+  <style>
+    [v-cloak] { display: none; }
+    .min-w-0 { min-width: 0; }
+    .text-teal-300 { color: #7dd3fc; }
+    .text-amber-300 { color: #fde68a; }
+    body {
+      margin: 0;
+      padding-left: 332px;
+      background: radial-gradient(circle at 18% 0%, #1a1f44 0%, #0d1124 46%, #0a0d1c 100%);
+      color: #e8eefc;
+      font: 14px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+      min-height: 100vh;
+    }
+    * { box-sizing: border-box; }
+    .shell { max-width: 1460px; margin: auto; padding: 24px 26px 48px; }
+    .panel {
+      background: rgba(21, 25, 52, 0.92);
+      border: 1px solid rgba(165, 180, 252, 0.22);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 8px 24px rgba(5, 8, 22, 0.32);
+    }
+    .topbar, .section-title, .actions, .identity { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .topbar, .section-title { justify-content: space-between; }
+    h1 { margin: 2px 0 0; font-size: 27px; font-weight: 750; letter-spacing: -0.5px; color: #f8fbff; }
+    h2 { margin: 0; font-size: 17px; font-weight: 700; color: #f1f5ff; }
+    p { margin: 0; }
+    .eyebrow { color: #93e5ff; font-size: 11px; letter-spacing: 3px; font-weight: 700; }
+    .brand-row { display: flex; align-items: center; gap: 12px; }
+    .author-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 2px solid rgba(147, 229, 255, 0.72);
+      box-shadow: 0 2px 10px rgba(147, 229, 255, 0.28);
+      flex: none;
+    }
+    .author-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 3px 10px 3px 4px;
+      border-radius: 999px;
+      background: rgba(147, 229, 255, 0.12);
+      border: 1px solid rgba(147, 229, 255, 0.30);
+      color: #dbeafe;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .author-pill img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
+    .muted { color: #9aa7c7; }
+    .small { font-size: 12px; }
+    button {
+      background: #242b52;
+      color: #e8eefc;
+      border: 1px solid rgba(165, 180, 252, 0.30);
+      border-radius: 10px;
+      padding: 8px 13px;
+      font: inherit;
+      cursor: pointer;
+      transition: background .15s, border-color .15s, transform .1s;
+    }
+    button:hover:not(:disabled) { background: #313b6e; border-color: rgba(186, 230, 253, 0.48); }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(135deg, #0284c7, #4f46e5);
+      border-color: rgba(147, 229, 255, 0.52);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+    button.gold {
+      background: linear-gradient(135deg, #fde68a, #f59e0b);
+      border-color: #fde68a;
+      color: #241907;
+      font-weight: 750;
+    }
+    button.gold:hover:not(:disabled) { filter: brightness(1.05); }
+    button.danger { color: #fda4af; border-color: rgba(244, 114, 182, 0.42); background: rgba(76, 23, 52, 0.65); }
+    button.danger:hover:not(:disabled) { background: rgba(105, 30, 68, 0.8); }
+    input, textarea, select {
+      width: 100%;
+      color: #f1f5ff;
+      background: #0d1229;
+      border: 1px solid rgba(165, 180, 252, 0.28);
+      padding: 9px 11px;
+      border-radius: 9px;
+      font: inherit;
+    }
+    input[type=checkbox] { width: auto; accent-color: #7dd3fc; }
+    input[type=range] { padding: 0; border: 0; background: transparent; accent-color: #7dd3fc; }
+    input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+    label { display: block; color: #c4d0ec; font-size: 13px; }
+    label input:not([type=checkbox]), label textarea, label select { margin-top: 6px; }
+    .status { display: inline-flex; align-items: center; gap: 6px; color: #fde68a; font-size: 12px; }
+    .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .status.live { color: #7dd3fc; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
+    .stack { display: grid; gap: 16px; }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
+    .metric { padding: 13px 18px; }
+    .metric strong { display: block; font-size: 25px; line-height: 1.3; color: #f8fbff; margin-top: 4px; }
+    .serving {
+      border-color: rgba(253, 230, 138, 0.62);
+      background: linear-gradient(125deg, rgba(64, 46, 98, 0.94), rgba(29, 32, 66, 0.95) 60%, rgba(76, 54, 42, 0.92));
+      box-shadow: 0 8px 26px rgba(253, 230, 138, 0.12), inset 4px 0 0 #fde68a;
+    }
+    .serving-name { font-size: 28px; font-weight: 750; overflow-wrap: anywhere; color: #fff; }
+    .duration-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(253, 230, 138, 0.16);
+      border: 1px solid rgba(253, 230, 138, 0.42);
+      color: #fde68a;
+    }
+    .duration-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #fda4af; }
+    .badge { display: inline-block; flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; background: rgba(148, 163, 184, 0.24); color: #e2e8f0; }
+    .badge.governor { background: linear-gradient(135deg, #dc2626, #f59e0b); color: #fffbeb; }
+    .badge.admiral { background: linear-gradient(135deg, #7c3aed, #a855f7); color: #ffffff; }
+    .badge.captain { background: linear-gradient(135deg, #0284c7, #6366f1); color: #f0f9ff; }
+    .badge.gift { background: linear-gradient(135deg, #db2777, #9333ea); color: #fdf2f8; }
+    .amount { font-weight: 700; color: #fde68a; }
+    .queue-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 10px; border-top: 1px solid rgba(165, 180, 252, 0.16); padding: 15px 0; }
+    .queue-row:last-child { padding-bottom: 0; }
+    .position { color: #8c9cc4; font-size: 21px; font-weight: 700; }
+    .name { font-weight: 700; font-size: 16px; overflow-wrap: anywhere; }
+    .uid { color: #8a99bf; font-size: 11px; overflow-wrap: anywhere; }
+    .note-editor { display: flex; gap: 7px; margin: 9px 0; }
+    .note-editor button { flex: none; font-size: 12px; }
+    .row-actions button { padding: 5px 9px; font-size: 12px; }
+    .empty { color: #8a99bf; text-align: center; padding: 24px 8px 10px; }
+    .feedback { padding: 10px 14px; border-radius: 10px; margin-top: 12px; background: rgba(14, 116, 144, 0.30); border: 1px solid rgba(125, 211, 252, 0.32); color: #bae6fd; overflow-wrap: anywhere; }
+    .feedback.error { background: rgba(136, 19, 55, 0.42); border-color: rgba(253, 164, 175, 0.42); color: #fecdd3; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .space-top { margin-top: 14px; }
+    summary { cursor: pointer; font-size: 15px; font-weight: 700; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    summary::-webkit-details-marker { display: none; }
+    .summary-title { display: inline-flex; align-items: center; gap: 8px; }
+    .summary-title::before { content: '▸'; color: #93e5ff; transition: transform .15s; display: inline-block; }
+    details[open] > summary .summary-title::before { transform: rotate(90deg); }
+    .summary-meta { color: #9aa7c7; font-size: 12px; font-weight: 500; }
+    .hint { margin-top: 7px; color: #9aa7c7; font-size: 12px; }
+    dialog { width: min(420px, calc(100% - 28px)); color: #e8eefc; }
+    dialog::backdrop { background: rgba(5, 8, 22, .76); }
+    dialog.setup-dialog { width: min(640px, calc(100% - 28px)); max-height: 90vh; overflow-y: auto; }
+    .mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    .mode-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      padding: 12px;
+      border-radius: 12px;
+      text-align: left;
+      background: #121733;
+      border: 1px solid rgba(165, 180, 252, 0.24);
+    }
+    .mode-card.active {
+      border-color: #93e5ff;
+      background: rgba(56, 189, 248, 0.16);
+      box-shadow: 0 0 0 1px rgba(147, 229, 255, 0.45);
+    }
+    .mode-title { font-size: 14px; font-weight: 700; color: #f8fbff; }
+    .mode-desc { font-size: 12px; color: #9aa7c7; line-height: 1.45; }
+    .qr-box {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      padding: 14px;
+      border-radius: 12px;
+      background: rgba(13, 18, 41, 0.85);
+      border: 1px solid rgba(165, 180, 252, 0.24);
+    }
+    .qr-img {
+      width: 176px;
+      height: 176px;
+      border-radius: 10px;
+      background: #ffffff;
+      padding: 8px;
+      display: block;
+      flex: none;
+    }
+    .setup-warn {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(180, 83, 9, 0.24);
+      border: 1px solid rgba(253, 230, 138, 0.40);
+      color: #fde68a;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    @media (max-width: 640px) { .mode-grid { grid-template-columns: 1fr; } }
+
+    /* 首屏紧凑折叠配置行 */
+    .config-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; align-items: start; }
+    .collapsible { padding: 14px 18px; }
+    .theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+    .theme-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      text-align: left;
+      background: #121733;
+      border: 1px solid rgba(165, 180, 252, 0.24);
+    }
+    .theme-chip.active {
+      border-color: #93e5ff;
+      background: rgba(56, 189, 248, 0.14);
+      box-shadow: 0 0 0 1px rgba(147, 229, 255, 0.4);
+    }
+    .theme-dots { display: inline-flex; gap: 4px; }
+    .theme-dots i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .theme-label { font-size: 12px; font-weight: 700; color: #f1f5ff; }
+    .display-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    .opacity-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; margin-top: 12px; }
+
+    /* OBS 实时预览 */
+    .preview-panel { margin-top: 14px; }
+    .preview-stage {
+      margin-top: 12px;
+      border-radius: 14px;
+      border: 1px dashed rgba(186, 230, 253, 0.34);
+      padding: 14px;
+      overflow: auto;
+      background-color: #161b30;
+      background-image:
+        linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.06) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.06) 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    }
+    .preview-frame-box {
+      position: relative;
+      overflow: hidden;
+      margin: 0 auto;
+      border-radius: 10px;
+    }
+    .preview-frame {
+      border: 0;
+      background: transparent;
+      transform-origin: top left;
+      display: block;
+    }
+
+    /* 快速搜索条 */
+    .search-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding: 11px 15px;
+    }
+    .search-bar input { flex: 1; }
+    .search-bar button { flex: none; padding: 8px 12px; }
+
+    /* 左侧固定快捷栏 */
+    .operator-dock {
+      position: fixed;
+      left: 16px;
+      top: 16px;
+      bottom: 16px;
+      width: 300px;
+      padding: 16px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 10px 30px rgba(4, 6, 18, 0.55);
+    }
+    .dock-controls { flex: none; border-bottom: 1px solid rgba(165, 180, 252, 0.20); padding-bottom: 14px; }
+    .dock-controls button { width: 100%; min-height: 45px; margin-top: 10px; }
+    .dock-current { margin-top: 8px; overflow-wrap: anywhere; color: #f8fbff; font-weight: 700; }
+    .dock-duration { margin-top: 5px; }
+    .dock-body { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3f4b7e transparent; padding-right: 4px; }
+    .operator-dock h2 { font-size: 16px; }
+    .operator-dock .feedback { margin-top: 8px; font-size: 12px; }
+    .operator-dock .dock-add label { margin-top: 10px; }
+    .operator-dock .dock-add summary { font-size: 15px; }
+    .dock-receiving { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .dock-gate { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(165, 180, 252, 0.16); }
+    .rule-check { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; cursor: pointer; }
+    .rule-sub { margin-left: 18px; padding-left: 8px; border-left: 2px solid rgba(125, 211, 252, 0.25); margin-top: 4px; }
+    .rule-inline { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .rule-inline input[type=number] { width: 78px; padding: 5px 8px; }
+    .dock-add { margin-top: 14px; border-top: 1px solid rgba(165, 180, 252, 0.20); padding-top: 12px; }
+    .dock-add button[type=submit] { width: 100%; }
+
+    @media (max-width: 1180px) {
+      .config-bar, .display-inputs { grid-template-columns: 1fr 1fr; }
+      .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 701px) and (max-width: 1100px) {
+      body { padding-left: 286px; }
+      .operator-dock { left: 12px; width: 262px; padding: 12px; }
+      .layout, .config-bar { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 700px) {
+      body { padding-left: 0; }
+      .operator-dock { top: auto; left: 10px; right: 10px; bottom: 10px; width: auto; max-height: 65vh; gap: 8px; padding: 12px; }
+      .dock-controls { padding-bottom: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+      .dock-controls h2, .dock-current, .dock-duration, .dock-undo-status { grid-column: 1 / -1; }
+      .dock-controls button { margin-top: 2px; }
+      .dock-current { margin-top: 0; }
+      .dock-controls h2 { display: none; }
+      .dock-undo-status { margin-top: 0; }
+      .dock-add { margin-top: 8px; padding-top: 8px; }
+      body .shell { padding-bottom: 390px; }
+    }
+    @media (max-width: 900px) { .layout, .config-bar { grid-template-columns: 1fr; } .shell { padding: 18px 14px; } }
+    @media (max-width: 540px) { .form-grid, .display-inputs { grid-template-columns: 1fr; } .panel { padding: 16px; } .metric { padding: 12px; } h1 { font-size: 24px; } }
+  </style>
+</head>
+<body>
+  <noscript>请启用 JavaScript 后使用主播控制台。</noscript>
+  <main id="app" class="shell" v-cloak>
+    <aside class="panel operator-dock" aria-label="直播快捷操作">
+      <section class="dock-controls">
+        <h2>直播快捷操作</h2>
+        <p class="dock-current">{{ s.serving ? '正在服务：' + s.serving.nickname : '当前空闲' }}</p>
+        <p v-if="s.serving" class="dock-duration"><span class="duration-pill">{{ servingDuration(s.serving) }}</span></p>
+        <button class="gold" :disabled="disabled || (!s.serving && !s.main.length)" @click="run('next', { cycle_id: s.serving?.cycle_id ?? null })">{{ s.serving ? '完成当前并下一位' : '开始服务下一位' }}</button>
+        <button @click="run('undo')" :disabled="disabled || !s.undo?.available" :title="s.undo?.reason || '撤销最近一次有效管理操作'">撤销上一步</button>
+        <p class="hint dock-undo-status" aria-live="polite">{{ s.undo?.available ? '可撤销：' + actionName(s.undo.action) : (s.undo?.reason || '暂无可撤销的操作') }}</p>
+      </section>
+      <div class="dock-body">
+        <div class="dock-receiving"><span :class="s.accepting ? 'text-teal-300' : 'text-amber-300'">{{ s.accepting ? '正在接收新排队' : '已暂停接收' }}</span><button :disabled="disabled" @click="run('accepting', { accepting: !s.accepting })">{{ s.accepting ? '暂停接收' : '恢复接收' }}</button></div>
+        <p class="hint">暂停时已有用户可退队与累计金额；新付款暂存，仍可手动添加。</p>
+        <details class="dock-gate" open>
+          <summary><span class="summary-title">排队限制与礼物插队</span></summary>
+          <form @submit.prevent="saveRules" class="space-top">
+            <p class="muted small">弹幕排队限制（可自由组合，大航海豁免粉丝团限制）</p>
+            <label class="rule-check"><input type="checkbox" v-model="rulesDraft.require_follow" @change="rulesDirty = true"> 关注主播</label>
+            <p v-if="rulesDraft.require_follow" class="hint">B 站弹幕接口不下发历史关注状态，请同步在直播间开启「仅关注主播可发言」。</p>
+            <label class="rule-check"><input type="checkbox" v-model="rulesDraft.require_medal" @change="onToggleMedal"> 加入粉丝团（有本房灯牌）</label>
+            <div v-if="rulesDraft.require_medal" class="rule-sub">
+              <label class="rule-check"><input type="checkbox" v-model="rulesDraft.require_medal_wearing" @change="rulesDirty = true"> 要求点亮/佩戴灯牌</label>
+              <label class="rule-check"><input type="checkbox" v-model="rulesDraft.medal_level_enabled" @change="rulesDirty = true"> 限制灯牌等级（不勾选=送过灯牌即可）</label>
+              <div v-if="rulesDraft.medal_level_enabled" class="rule-inline">
+                <span class="small muted">最低等级 ≥</span>
+                <input type="number" min="1" max="200" step="1" v-model.number="rulesDraft.min_medal_level" @input="rulesDirty = true" aria-label="粉丝牌最低等级">
+                <span class="small muted">级</span>
+              </div>
+            </div>
+            <label class="rule-check"><input type="checkbox" v-model="rulesDraft.require_guard" @change="rulesDirty = true"> 仅舰长及以上（大航海）</label>
+
+            <p class="muted small space-top">插队与优先排序规则</p>
+            <label class="rule-check"><input type="checkbox" v-model="rulesDraft.guard_priority_enabled" @change="rulesDirty = true"> 开启大航海优先排队（总督/提督/舰长）</label>
+            <label class="rule-check"><input type="checkbox" v-model="rulesDraft.gift_priority_enabled" @change="rulesDirty = true"> 开启礼物插队</label>
+            <label v-if="rulesDraft.guard_priority_enabled && rulesDraft.gift_priority_enabled" class="space-top">两者同时开启时的优先顺序
+              <select v-model="rulesDraft.priority_order" @change="rulesDirty = true">
+                <option value="guard_first">优先大航海（大航海 &gt; 礼物插队）</option>
+                <option value="gift_first">优先礼物插队（礼物插队 &gt; 大航海）</option>
+              </select>
+            </label>
+            <div v-if="rulesDraft.gift_priority_enabled" class="rule-sub">
+              <label class="rule-check"><input type="checkbox" v-model="rulesDraft.gift_amount_enabled" @change="rulesDirty = true"> 累计金额达标插队</label>
+              <div v-if="rulesDraft.gift_amount_enabled" class="rule-inline">
+                <span class="small muted">有效金额 ≥</span>
+                <input type="number" min="0" step="0.001" v-model="rulesDraft.min_gift_price" @input="rulesDirty = true" aria-label="礼物插队有效金额">
+                <span class="small muted">元</span>
+              </div>
+              <label class="rule-check"><input type="checkbox" v-model="rulesDraft.gift_name_enabled" @change="rulesDirty = true"> 指定礼物插队</label>
+              <label v-if="rulesDraft.gift_name_enabled" class="space-top">指定礼物名称（逗号或换行分隔，支持盲盒名）
+                <textarea v-model="rulesDraft.priority_gift_names_text" @input="rulesDirty = true" rows="2" placeholder="例如：小花花, 心动盲盒, 告白气球"></textarea>
+              </label>
+              <label class="space-top">礼物盲盒计价口径
+                <select v-model="rulesDraft.blind_box_mode" @change="rulesDirty = true">
+                  <option value="cost">按盲盒实付原价（推荐）</option>
+                  <option value="output">按盲盒开出礼物价值</option>
+                </select>
+              </label>
+            </div>
+            <button class="primary space-top" style="width:100%" type="submit" :disabled="disabled">保存排队与插队规则</button>
+          </form>
+        </details>
+        <p v-if="error || notice" class="feedback" :class="{ error: error }" role="status">{{ error || notice }}</p>
+        <p v-if="connectionError" class="feedback error">{{ connectionError }}</p>
+        <details class="dock-add" :open="dockExpanded" @toggle="dockExpanded = $event.target.open">
+          <summary><span class="summary-title">手动添加用户</span></summary>
+          <form @submit.prevent="addUser" class="space-top">
+            <label>UID<input v-model="add.uid" required maxlength="256" placeholder="用户 UID / open_id"></label>
+            <label>昵称<input v-model="add.nickname" maxlength="128" placeholder="可留空，默认显示 UID"></label>
+            <label>备注<input v-model="add.note" :maxlength="s.display.max_note_length"></label>
+            <label>金额（元）<input :value="add.amount" @input="add.amount = $event.target.value" type="number" min="0" step="0.001" required></label>
+            <label>大航海身份
+              <select v-model.number="add.guard_level">
+                <option :value="0">普通观众</option>
+                <option :value="3">舰长（维持 30 天）</option>
+                <option :value="2">提督（维持 180 天）</option>
+                <option :value="1">总督（永久维持）</option>
+              </select>
+            </label>
+            <p class="hint">手动设置的大航海在有效期内自动生效；改为普通观众可取消。</p>
+            <button class="primary space-top" :disabled="disabled" type="submit">添加到等待队列</button>
+          </form>
+        </details>
+      </div>
+    </aside>
+
+    <header class="topbar">
+      <div class="brand-row">
+        <img src="/static/author-avatar.jpg" alt="B站UP 一个憨批_" class="author-avatar">
+        <div>
+          <p class="eyebrow">✦ 憨批排队机 · BY B站UP 一个憨批_</p>
+          <h1>憨批排队机 · 主播控制台</h1>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="status" :class="{ live: connected }">{{ shutDown ? '服务已关闭' : (connected ? '实时连接中' : (httpAvailable ? '实时连接中断 · 定时同步中' : '连接中 · 3 秒自动重连')) }}</span>
+        <button @click="openSetup" :disabled="shutDown">接入设置 · {{ adapterLabel(setupState.adapter) }}</button>
+        <button @click="togglePreview" :disabled="loadingPreview || shutDown">{{ showPreview ? '收起 OBS 预览' : 'OBS 实时预览' }}</button>
+        <button class="primary" @click="copyOverlay" :disabled="copying || shutDown">{{ copying ? '正在复制…' : '一键复制 OBS 展示页完整链接' }}</button>
+        <button class="danger" @click="shutdownServer" :disabled="shuttingDown || shutDown">{{ shutDown ? '已关闭' : (shuttingDown ? '关闭中…' : '关闭排队机') }}</button>
+      </div>
+    </header>
+
+    <div v-if="overlayUrl" class="space-top">
+      <label>OBS / 直播姬展示链接<input :value="overlayUrl" readonly @focus="$event.target.select()" aria-label="OBS 展示页完整链接"></label>
+    </div>
+    <p v-if="error || notice" class="feedback" :class="{ error: error }" role="status" aria-live="polite">{{ error || notice }}</p>
+    <p v-if="connectionError" class="feedback error" role="alert">{{ connectionError }}</p>
+    <p v-if="s.undo?.action && !s.undo.available" class="hint">撤销不可用：{{ s.undo.reason }}</p>
+
+    <section v-if="showPreview" class="panel preview-panel" aria-label="OBS 实时预览">
+      <div class="section-title">
+        <div>
+          <h2>OBS 实时预览</h2>
+          <p class="hint">棋盘格区域代表 OBS 透明背景；调整皮肤、透明度、字号或人数后保存即可实时同步。</p>
+        </div>
+        <div class="actions">
+          <button v-for="w in [380, 540, 720]" :key="w" :class="{ primary: previewWidth === w }" @click="previewWidth = w">{{ w === 380 ? '窄框 380px' : (w === 540 ? '标准 540px' : '宽屏 720px') }}</button>
+          <button v-for="scale in [0.7, 0.85, 1]" :key="scale" :class="{ primary: previewScale === scale }" @click="previewScale = scale">{{ Math.round(scale * 100) }}%</button>
+          <button @click="showPreview = false">关闭预览</button>
+        </div>
+      </div>
+      <div class="preview-stage">
+        <div class="preview-frame-box" :style="{ width: Math.round(previewWidth * previewScale) + 'px', height: Math.round(720 * previewScale) + 'px' }">
+          <iframe v-if="previewUrl" class="preview-frame" :src="previewUrl" title="OBS 展示页实时预览"
+            :style="{ width: previewWidth + 'px', height: '720px', transform: 'scale(' + previewScale + ')' }"></iframe>
+        </div>
+      </div>
+    </section>
+
+    <div class="config-bar">
+      <details class="panel collapsible">
+        <summary>
+          <span class="summary-title">顶部滚动说明</span>
+          <span class="summary-meta">{{ s.announcement ? (s.announcement.slice(0, 18) + (s.announcement.length > 18 ? '…' : '')) : '未设置（OBS 自动隐藏）' }}</span>
+        </summary>
+        <label class="space-top">说明内容
+          <textarea v-model="announcementDraft" @input="announcementDirty = true" maxlength="200" rows="2" placeholder="例如：发送「排队 游戏ID」加入队列，暂离用户回来后联系主播恢复。"></textarea>
+        </label>
+        <div class="opacity-row">
+          <label>滚动说明字号（12–60 px，加粗描边显示）
+            <input type="range" min="12" max="60" step="1" v-model.number="announcementFontSizeDraft" @input="announcementDirty = true">
+          </label>
+          <strong class="amount">{{ announcementFontSizeDraft }} px</strong>
+        </div>
+        <div class="section-title space-top">
+          <span class="muted small">{{ announcementDraft.length }} / 200<span v-if="announcementDirty && (s.announcement !== announcementDraft || (s.display.announcement_font_size ?? 22) !== announcementFontSizeDraft)"> · 有未保存修改</span></span>
+          <div class="actions"><button @click="saveAnnouncement('')" :disabled="disabled">清空说明</button><button class="primary" @click="saveAnnouncement(announcementDraft)" :disabled="disabled">保存说明</button></div>
+        </div>
+      </details>
+
+      <details class="panel collapsible">
+        <summary>
+          <span class="summary-title">OBS 展示布局与皮肤</span>
+          <span class="summary-meta">{{ themeName(s.display.theme) }} · UI {{ s.display.ui_scale ?? 100 }}% · ID {{ s.display.name_font_size ?? s.display.font_size }}px · 透明 {{ s.display.opacity ?? 90 }}%</span>
+        </summary>
+        <div class="space-top">
+          <span class="muted small">展示主题皮肤（点击即刻切换，实时同步 OBS）</span>
+          <div class="theme-grid">
+            <button v-for="item in themes" :key="item.id" type="button" class="theme-chip"
+              :class="{ active: displayDraft.overlay_theme === item.id }"
+              :disabled="disabled"
+              @click="selectTheme(item.id)">
+              <span class="theme-dots"><i v-for="c in item.colors" :key="c" :style="{ background: c }"></i></span>
+              <span class="theme-label">{{ item.name }}</span>
+            </button>
+          </div>
+        </div>
+        <div class="space-top">
+          <span class="muted small">一键边框预设（推荐：OBS 浏览器源直接设成你的边框实际宽高，再点下方预设即可协调排版）</span>
+          <div class="actions space-top">
+            <button type="button" :disabled="disabled" @click="applyLayoutPreset('compact')">紧凑窄框（小格子推荐）</button>
+            <button type="button" :disabled="disabled" @click="applyLayoutPreset('standard')">标准竖栏</button>
+            <button type="button" :disabled="disabled" @click="applyLayoutPreset('large')">宽屏大字</button>
+          </div>
+        </div>
+        <div class="opacity-row">
+          <label>整体字号（12–48 px，自动按黄金比例同步 ID / 徽章 / 备注 / 统计）
+            <input type="range" min="12" max="48" step="1" :value="displayDraft.overlay_font_size" @input="onMasterFontInput($event.target.value)">
+          </label>
+          <strong class="amount">{{ displayDraft.overlay_font_size }} px</strong>
+        </div>
+        <div class="opacity-row">
+          <label>背景不透明度（30%–100%）
+            <input type="range" min="30" max="100" step="1" v-model.number="displayDraft.overlay_opacity" @input="displayDirty = true">
+          </label>
+          <strong class="amount">{{ displayDraft.overlay_opacity }}%</strong>
+        </div>
+        <div class="display-inputs" @input="displayDirty = true">
+          <label>主队列可见（1–50）<input type="number" min="1" max="50" step="1" v-model.number="displayDraft.overlay_visible_count"></label>
+          <label>保留区可见（1–50）<input type="number" min="1" max="50" step="1" v-model.number="displayDraft.overlay_hold_visible_count"></label>
+          <label>滚动速度（0–200）<input type="number" min="0" max="200" step="1" v-model.number="displayDraft.overlay_scroll_speed"></label>
+          <label>紧凑度（50–150%）<input type="number" min="50" max="150" step="1" v-model.number="displayDraft.overlay_ui_scale"></label>
+        </div>
+        <details class="space-top">
+          <summary><span class="summary-title">高级单独微调（一般无需修改）</span></summary>
+          <div class="opacity-row">
+            <label>队列内 ID 字号（14–60 px）
+              <input type="range" min="14" max="60" step="1" v-model.number="displayDraft.overlay_name_font_size" @input="displayDirty = true">
+            </label>
+            <strong class="amount">{{ displayDraft.overlay_name_font_size }} px</strong>
+          </div>
+          <div class="opacity-row">
+            <label>身份标签 / 金额 / 正在服务字号（10–40 px）
+              <input type="range" min="10" max="40" step="1" v-model.number="displayDraft.overlay_badge_font_size" @input="displayDirty = true">
+            </label>
+            <strong class="amount">{{ displayDraft.overlay_badge_font_size }} px</strong>
+          </div>
+          <div class="opacity-row">
+            <label>顶部统计栏字号（12–48 px）
+              <input type="range" min="12" max="48" step="1" v-model.number="displayDraft.overlay_stats_font_size" @input="displayDirty = true">
+            </label>
+            <strong class="amount">{{ displayDraft.overlay_stats_font_size }} px</strong>
+          </div>
+        </details>
+        <div class="section-title space-top">
+          <span class="muted small">0 = 停在顶部，只显示可见人数以内的用户，OBS 中其余不可见。</span>
+          <div class="actions">
+            <button type="button" @click="togglePreview">{{ showPreview ? '收起预览' : '打开实时预览' }}</button>
+            <button class="primary" @click="saveDisplay" :disabled="disabled">保存展示设置</button>
+          </div>
+        </div>
+        <p v-if="speedZeroHiddenWarning" class="feedback error" role="status">{{ speedZeroHiddenWarning }}</p>
+        <p class="hint">提示：自动停机默认关闭；若在 config.json 开启，OBS 切去不含叠加层的场景超过设定时间后服务会自动退出。</p>
+      </details>
+    </div>
+
+    <section class="metrics" aria-label="队列概况">
+      <div class="panel metric"><span class="muted small">正在服务</span><strong>{{ s.serving ? '1 人' : '空闲' }}</strong></div>
+      <div class="panel metric"><span class="muted small">等待主队列</span><strong>{{ s.main.length }} <span class="small muted">人</span></strong></div>
+      <div class="panel metric"><span class="muted small">{{ holdTitle }}</span><strong>{{ s.hold.length }} <span class="small muted">人</span></strong></div>
+    </section>
+
+    <section class="panel search-bar" aria-label="队列快速搜索">
+      <input v-model="searchQuery" type="search" :placeholder="'快速搜索：按昵称、备注或 UID 筛选等待区与' + holdTitle + '…'" aria-label="搜索队列用户">
+      <span v-if="searchTerm" class="muted small">匹配 {{ filteredMain.length + filteredHold.length }} 人</span>
+      <button v-if="searchTerm" type="button" @click="searchQuery = ''">清空搜索</button>
+    </section>
+
+    <div class="layout">
+      <div class="stack">
+        <section class="panel serving">
+          <div class="section-title">
+            <h2>01 / 正在服务位</h2>
+            <div class="actions">
+              <span v-if="s.serving" class="duration-pill">{{ servingDuration(s.serving) }}</span>
+              <span class="badge">{{ s.serving ? '锁定服务中' : '等待开始' }}</span>
+            </div>
+          </div>
+          <template v-if="s.serving">
+            <p class="serving-name space-top">{{ s.serving.nickname }}</p>
+            <div class="identity"><span class="badge" :class="tierClass(s.serving.tier, s.serving.guard_level)">{{ tierName(s.serving.tier, s.serving.guard_level) }}</span><span v-if="s.serving.manual_guard" class="muted small">({{ manualGuardText(s.serving.manual_guard) }})</span><span v-if="s.serving.effective_amount !== '0'" class="amount">¥{{ s.serving.effective_amount }}</span><span v-if="s.serving.raw_amount_milli > 0 && s.serving.effective_amount === '0'" class="muted small">(已累计 ¥{{ s.serving.raw_amount }})</span><span class="uid">UID {{ s.serving.uid }}</span></div>
+            <div class="note-editor"><input v-model="noteDrafts[s.serving.cycle_id]" @input="dirtyNotes[s.serving.cycle_id] = true" :maxlength="s.display.max_note_length" :aria-label="s.serving.nickname + '的备注'" placeholder="排队备注"><button :disabled="disabled || !dirtyNotes[s.serving.cycle_id]" @click="saveNote(s.serving)">保存备注</button></div>
+          </template>
+          <p v-else class="muted space-top">服务位为空，点击左侧“开始服务下一位”。</p>
+          <div class="actions space-top">
+            <button v-if="s.serving" :disabled="disabled || s.serving.tier === 'free'" @click="hold(s.serving)">移入保留队列</button>
+            <button v-if="s.serving" :disabled="disabled" @click="openPayment(s.serving)">改身份/金额</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="section-title"><h2>等待主队列 <span class="muted small">{{ searchTerm ? filteredMain.length + ' / ' + s.main.length : s.main.length }} 人</span></h2><span class="muted small"><template v-if="s.guard_stats && (s.guard_stats.governor || s.guard_stats.admiral)">总督 {{ s.guard_stats.governor }} · 提督 {{ s.guard_stats.admiral }} · 舰长 {{ s.guard_stats.captain }}</template><template v-else>舰长 {{ s.stats.captain }}</template> · 礼物/SC {{ s.stats.gift }}（含服务位）</span></div>
+          <p v-if="!s.main.length" class="empty">暂无等待用户</p>
+          <p v-else-if="!filteredMain.length" class="empty">等待区没有匹配“{{ searchQuery.trim() }}”的用户</p>
+          <article v-for="entry in filteredMain" :key="entry.cycle_id" class="queue-row space-top">
+            <div class="position">{{ entry.number }}</div>
+            <div class="min-w-0">
+              <div class="identity"><span class="name">{{ entry.nickname }}</span><span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span><span v-if="entry.manual_guard" class="muted small">({{ manualGuardText(entry.manual_guard) }})</span><span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span></div>
+              <p v-if="entry.raw_amount_milli > 0 && entry.effective_amount === '0'" class="muted small">(已累计 ¥{{ entry.raw_amount }})</p>
+              <p class="uid">UID {{ entry.uid }}</p>
+              <div class="note-editor"><input v-model="noteDrafts[entry.cycle_id]" @input="dirtyNotes[entry.cycle_id] = true" :maxlength="s.display.max_note_length" :aria-label="entry.nickname + '的备注'" placeholder="排队备注"><button :disabled="disabled || !dirtyNotes[entry.cycle_id]" @click="saveNote(entry)">保存备注</button></div>
+              <div class="actions row-actions">
+                <button :disabled="disabled" @click="openPayment(entry)">改身份/金额</button>
+                <button :disabled="disabled || entry.restore_seq !== null" @click="run('top', identity(entry))">手动置顶</button>
+                <button :disabled="disabled || entry.tier === 'free'" @click="hold(entry)">移入保留</button>
+                <button class="danger" :disabled="disabled" @click="run('delete', identity(entry))">删除</button>
+              </div>
+            </div>
+          </article>
+        </section>
+      </div>
+
+      <aside class="stack">
+        <section class="panel">
+          <div class="section-title">
+            <div class="actions">
+              <h2>{{ holdTitle }}</h2>
+              <button v-if="!editingHoldTitle" type="button" class="small" style="padding:3px 8px" :disabled="disabled" @click="startEditHoldTitle">改名</button>
+            </div>
+            <span class="badge">{{ searchTerm ? filteredHold.length + ' / ' + s.hold.length : s.hold.length }} 人 · 跨场次保留</span>
+          </div>
+          <form v-if="editingHoldTitle" class="note-editor space-top" @submit.prevent="saveHoldTitle">
+            <input v-model="holdTitleDraft" maxlength="20" placeholder="留空恢复默认“付费保留队列”" aria-label="自定义保留队列名称">
+            <button class="primary" type="submit" :disabled="disabled">保存</button>
+            <button type="button" :disabled="busy" @click="editingHoldTitle = false">取消</button>
+          </form>
+          <p v-if="!s.hold.length" class="empty">暂无保留用户</p>
+          <p v-else-if="!filteredHold.length" class="empty">{{ holdTitle }}没有匹配“{{ searchQuery.trim() }}”的用户</p>
+          <article v-for="entry in filteredHold" :key="entry.cycle_id" class="queue-row space-top">
+            <div class="position small">{{ entry.number }}</div>
+            <div class="min-w-0">
+              <div class="identity"><span class="name">{{ entry.nickname }}</span><span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span><span v-if="entry.manual_guard" class="muted small">({{ manualGuardText(entry.manual_guard) }})</span><span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span></div>
+              <p v-if="entry.raw_amount_milli > 0 && entry.effective_amount === '0'" class="muted small">(已累计 ¥{{ entry.raw_amount }})</p>
+              <p class="uid">UID {{ entry.uid }}</p>
+              <div class="note-editor"><input v-model="noteDrafts[entry.cycle_id]" @input="dirtyNotes[entry.cycle_id] = true" :maxlength="s.display.max_note_length" :aria-label="entry.nickname + '的备注'" placeholder="排队备注"><button :disabled="disabled || !dirtyNotes[entry.cycle_id]" @click="saveNote(entry)">保存备注</button></div>
+              <p class="hint">移入：{{ timeText(entry.hold_at) }}</p>
+              <div class="actions row-actions space-top"><button :disabled="disabled" @click="openPayment(entry)">改身份/金额</button></div>
+              <div class="actions row-actions space-top"><button class="primary" :disabled="disabled" @click="run('restore', identity(entry))">恢复优先插队</button><button class="danger" :disabled="disabled" @click="run('delete', identity(entry))">移除</button></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel">
+          <h2>清空操作</h2><p class="hint">操作立即生效，无确认弹窗。误操作后可点击左侧“撤销上一步”；相关用户有后续变化时会保护新数据并禁止撤销。</p>
+          <div class="stack space-top">
+            <button class="danger" :disabled="disabled || (!s.serving && !s.main.length)" @click="clearQueue(false)">清空主队列（保留{{ holdTitle }}）</button>
+            <button class="danger" :disabled="disabled || !s.hold.length" @click="clearQueue(true)">清空{{ holdTitle }}</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <dialog ref="setupDialog" class="panel setup-dialog" aria-labelledby="setup-title" @close="onSetupClose">
+      <form @submit.prevent="saveSetup">
+        <h2 id="setup-title">{{ setupState.needs_setup ? '欢迎使用直播排队机 · 首次接入向导' : '直播间接入设置' }}</h2>
+        <p class="hint">{{ setupState.needs_setup ? '首次启动未检测到配置文件，请选择接入方式并保存；系统会自动生成固定密钥并立即生效。' : '修改并保存后会原子写入 config.json 并热切换直播间连接，无需重启排队机。' }}</p>
+
+        <div class="mode-grid" role="radiogroup" aria-label="直播间接入方式">
+          <button type="button" class="mode-card" :class="{ active: setupForm.adapter === 'bilibili' }" :disabled="setupSaving" @click="setupForm.adapter = 'bilibili'">
+            <span class="mode-title">官方开放平台</span>
+            <span class="mode-desc">推荐 · 官方稳定协议，需应用凭据与主播身份码</span>
+          </button>
+          <button type="button" class="mode-card" :class="{ active: setupForm.adapter === 'bilibili_web' }" :disabled="setupSaving" @click="setupForm.adapter = 'bilibili_web'">
+            <span class="mode-title">B 站扫码直连</span>
+            <span class="mode-desc">免审备选 · 填房间号 + B 站 App 扫码即可直连</span>
+          </button>
+          <button type="button" class="mode-card" :class="{ active: setupForm.adapter === 'mock' }" :disabled="setupSaving" @click="setupForm.adapter = 'mock'">
+            <span class="mode-title">离线体验模式</span>
+            <span class="mode-desc">无需登录 · 用页面底部模拟器离线体验与调 OBS</span>
+          </button>
+        </div>
+
+        <p v-if="setupModeSwitchWarning" class="setup-warn" role="status">{{ setupModeSwitchWarning }}</p>
+
+        <div v-if="setupForm.adapter === 'bilibili'" class="form-grid space-top">
+          <label>App ID
+            <input v-model="setupForm.app_id" placeholder="开放平台应用 ID" :disabled="setupSaving" autocomplete="off">
+          </label>
+          <label>Access Key ID
+            <input v-model="setupForm.access_key_id" type="password" :placeholder="setupState.bilibili.has_access_key_id ? '已配置，留空保持不变' : '填入 Access Key ID'" :disabled="setupSaving" autocomplete="off">
+          </label>
+          <label>Access Key Secret
+            <input v-model="setupForm.access_key_secret" type="password" :placeholder="setupState.bilibili.has_access_key_secret ? '已配置，留空保持不变' : '填入 Access Key Secret'" :disabled="setupSaving" autocomplete="off">
+          </label>
+          <label>主播身份码
+            <input v-model="setupForm.identity_code" type="password" :placeholder="setupState.bilibili.has_identity_code ? '已配置，留空保持不变' : '直播姬/开播中心获取的身份码'" :disabled="setupSaving" autocomplete="off">
+          </label>
+        </div>
+
+        <div v-if="setupForm.adapter === 'bilibili_web'" class="space-top">
+          <label>直播间链接或房间号（支持直接粘贴网址或短号）
+            <input v-model="setupForm.room_id" placeholder="粘贴 live.bilibili.com/房间号 或直接填数字房间号" :disabled="setupSaving" autocomplete="off">
+          </label>
+          <div class="qr-box">
+            <img v-if="qrImage" :src="qrImage" class="qr-img" alt="B站扫码登录二维码">
+            <div class="min-w-0" style="flex:1">
+              <div class="actions">
+                <button type="button" class="primary" :disabled="setupSaving || qrLoading" @click="startQrLogin">{{ qrLoading ? '生成中…' : (qrImage ? '刷新二维码' : '生成 B 站登录二维码') }}</button>
+                <span v-if="qrStatus === 'confirmed'" class="badge captain">已扫码确认{{ qrUid ? ' · UID ' + qrUid : '' }}</span>
+                <span v-else-if="setupState.bilibili_web.has_sessdata" class="badge">已保存登录态{{ setupState.bilibili_web.uid ? ' · UID ' + setupState.bilibili_web.uid : '' }}</span>
+              </div>
+              <p class="hint" aria-live="polite">{{ qrMessage || '打开手机 B 站 App 扫一扫即可完成登录；登录凭据仅保存在本机后端，不会回传浏览器。' }}</p>
+              <p class="hint">安全提示：网页直连受风控影响，建议使用备用小号扫码登录。</p>
+            </div>
+          </div>
+          <details class="space-top">
+            <summary><span class="summary-title">高级选项：手动填写 Cookie（可选）</span></summary>
+            <div class="form-grid space-top">
+              <label>SESSDATA
+                <input v-model="setupForm.sessdata" type="password" :placeholder="setupState.bilibili_web.has_sessdata ? '已配置，留空保持不变' : '留空则使用扫码登录结果'" :disabled="setupSaving" autocomplete="off">
+              </label>
+              <label>buvid3（可选）
+                <input v-model="setupForm.buvid3" placeholder="留空自动获取" :disabled="setupSaving" autocomplete="off">
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <p v-if="setupForm.adapter === 'mock'" class="hint space-top">离线体验模式不连接外网直播间，保存后会生成本机固定配置，可直接使用页面底部「本地测试模拟器」与 OBS 展示页。</p>
+
+        <p v-if="setupError" class="feedback error" role="alert">{{ setupError }}</p>
+        <div class="actions space-top" style="justify-content:flex-end">
+          <button type="button" :disabled="setupSaving" @click="setupDialog.close()">{{ setupState.needs_setup ? '稍后再说' : '取消' }}</button>
+          <button class="primary" type="submit" :disabled="setupSaving">{{ setupSaving ? '正在校验并切换…' : '保存并立即生效' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="paymentDialog" class="panel" aria-labelledby="payment-title" @close="paymentEdit = null">
+      <form v-if="paymentEdit" @submit.prevent="savePayment">
+        <h2 id="payment-title">改身份/金额</h2>
+        <p class="space-top">{{ paymentEdit.nickname }}</p>
+        <p class="uid">UID {{ paymentEdit.uid }}</p>
+        <label class="space-top">大航海身份
+          <select v-model.number="paymentEdit.guard_level" :disabled="busy">
+            <option :value="0">普通观众（按金额判定，取消手动大航海）</option>
+            <option :value="3">舰长（维持 30 天）</option>
+            <option :value="2">提督（维持 180 天）</option>
+            <option :value="1">总督（永久维持）</option>
+          </select>
+        </label>
+        <p class="hint">手动设置有效期：舰长 30 天 · 提督 180 天 · 总督永久；改回普通观众立即取消手动大航海。</p>
+        <label class="space-top">目标累计金额（元）<input :value="paymentEdit.amount" @input="paymentEdit.amount = $event.target.value" type="number" min="0" step="0.001" required :disabled="busy"></label>
+        <p class="hint">保存会覆盖本周期真实累计金额，并按身份与门槛重新排序；服务位保持锁定。</p>
+        <p v-if="paymentStaleWarning" class="setup-warn" role="status">{{ paymentStaleWarning }}</p>
+        <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
+        <div class="actions space-top"><button type="button" :disabled="busy" @click="paymentDialog.close()">取消</button><button class="primary" type="submit" :disabled="disabled">保存身份与金额</button></div>
+      </form>
+    </dialog>
+
+    <details class="panel space-top">
+      <summary><span class="summary-title">本地测试模拟器</span><span class="summary-meta">离线验证弹幕/退队、灯牌门槛、礼物、SC 与总督/提督/舰长</span></summary>
+      <div class="form-grid space-top">
+        <label>模拟 UID<input v-model="sim.uid" maxlength="256"></label>
+        <label>模拟昵称<input v-model="sim.nickname" maxlength="128"></label>
+        <label>弹幕 / SC 文本<input v-model="sim.text" maxlength="4096" placeholder="排队 备注 / 取消排队 / 退队 / SC内容"></label>
+        <label>礼物 / SC / 上舰总金额（元）<input v-model="sim.amount" type="number" min="0" step="0.001"></label>
+        <label>大航海等级
+          <select v-model.number="sim.guard_level">
+            <option :value="0">无大航海（0）</option>
+            <option :value="3">舰长（3）</option>
+            <option :value="2">提督（2）</option>
+            <option :value="1">总督（1）</option>
+          </select>
+        </label>
+        <label>粉丝牌等级<input v-model.number="sim.fans_medal_level" type="number" min="0" max="200" step="1"></label>
+        <label>礼物名称（可选）<input v-model="sim.gift_name" maxlength="128" placeholder="如：小花花 / 棉花糖"></label>
+        <label>原盲盒名（可选）<input v-model="sim.blind_gift_name" maxlength="128" placeholder="如：心动盲盒"></label>
+        <label>盲盒开出价值（元，可选）<input v-model="sim.blind_output_amount" type="number" min="0" step="0.001" placeholder="留空表示非盲盒"></label>
+      </div>
+      <div class="actions space-top"><label><input v-model="sim.fans_medal_wearing" type="checkbox"> 佩戴/点亮本房灯牌</label><label><input v-model="sim.paid" type="checkbox"> 付费礼物</label></div>
+      <div class="actions space-top"><button :disabled="disabled" @click="simulate('danmaku')">发送模拟弹幕</button><button :disabled="disabled" @click="simulate('gift')">发送模拟礼物</button><button :disabled="disabled" @click="simulate('super_chat')">发送模拟 SC</button><button class="primary" :disabled="disabled" @click="simulate('guard')">模拟新上舰 / 续费</button></div>
+      <p class="hint">上舰按输入总金额与大航海等级计入；SC 金额计入付费累计且当前无备注时自动填备注；弹幕填“取消排队”或“退队”可模拟自助退队。模拟事件会真实修改当前数据库。</p>
+    </details>
+    <footer class="muted small space-top" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <span>憨批排队机 · 本地持久化 · {{ ready ? '状态已同步' : '正在获取快照' }}</span>
+      <span class="author-pill"><img src="/static/author-avatar.jpg" alt="">作者：B站UP 一个憨批_</span>
+    </footer>
+  </main>
+  <script>
+    Vue.createApp({
+      setup() {
+        const { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } = Vue;
+        const queue = LiveQueue.useQueue({ httpFallback: true });
+        const s = queue.snapshot;
+        const themes = [
+          { id: 'starlight', name: '星梦冰蓝', colors: ['#93e5ff', '#fda4af', '#fde68a'] },
+          { id: 'glass', name: '雪白毛玻璃', colors: ['#ffffff', '#cbd5e1', '#0284c7'] },
+          { id: 'cyber', name: '暗夜赛博', colors: ['#00f0ff', '#ff2e97', '#050812'] },
+          { id: 'gold', name: '暖金电竞', colors: ['#fcd34d', '#b45309', '#1e1810'] },
+        ];
+        const themeName = id => (themes.find(item => item.id === id) || themes[0]).name;
+        const dockExpanded = ref(window.innerWidth > 700);
+        const busy = ref(false), copying = ref(false), shuttingDown = ref(false), shutDown = ref(false), notice = ref(''), error = ref('');
+        const overlayUrl = ref(''), previewUrl = ref(''), showPreview = ref(false), loadingPreview = ref(false), previewScale = ref(0.85), previewWidth = ref(540);
+        const announcementDraft = ref(''), announcementFontSizeDraft = ref(22), announcementDirty = ref(false);
+        const holdTitle = computed(() => s.value.display?.hold_title || '付费保留队列');
+        const editingHoldTitle = ref(false), holdTitleDraft = ref('');
+        const displayDirty = ref(false);
+        const displayDraft = reactive({
+          overlay_font_size: 23,
+          overlay_name_font_size: 23,
+          overlay_badge_font_size: 14,
+          overlay_stats_font_size: 22,
+          overlay_ui_scale: 100,
+          overlay_visible_count: 12,
+          overlay_hold_visible_count: 4,
+          overlay_scroll_speed: 24,
+          overlay_theme: 'starlight',
+          overlay_opacity: 90,
+        });
+        const searchQuery = ref('');
+        const searchTerm = computed(() => searchQuery.value.trim().toLowerCase());
+        const matchesSearch = entry => {
+          const term = searchTerm.value;
+          if (!term) return true;
+          return [entry.nickname, entry.note, entry.uid].some(
+            value => String(value || '').toLowerCase().includes(term)
+          );
+        };
+        const filteredMain = computed(() => s.value.main.filter(matchesSearch));
+        const filteredHold = computed(() => s.value.hold.filter(matchesSearch));
+        const speedZeroHiddenWarning = computed(() => {
+          const speed = Number(displayDraft.overlay_scroll_speed);
+          if (speed !== 0) return '';
+          const mainLimit = Number(displayDraft.overlay_visible_count) || s.value.display.visible_count;
+          const holdLimit = Number(displayDraft.overlay_hold_visible_count) || (s.value.display.hold_visible_count ?? 4);
+          const hiddenMain = Math.max(0, s.value.main.length - mainLimit);
+          const hiddenHold = s.value.display.show_hold_queue_on_overlay
+            ? Math.max(0, s.value.hold.length - holdLimit) : 0;
+          if (!hiddenMain && !hiddenHold) return '';
+          const parts = [];
+          if (hiddenMain) parts.push(`主等待区有 ${hiddenMain} 人被隐藏`);
+          if (hiddenHold) parts.push(`${holdTitle.value}有 ${hiddenHold} 人被隐藏`);
+          return `注意：当前滚动速度为 0，OBS 中 ${parts.join('、')}（网页源无滚轮，无法查看超出人数）。`;
+        });
+        const nowMs = ref(Date.now());
+        let clockTimer = null;
+        const setupDialog = ref(null);
+        const setupSaving = ref(false), setupError = ref('');
+        const setupState = reactive({
+          needs_setup: false,
+          adapter: 'mock',
+          bilibili: { app_id: '', has_access_key_id: false, has_access_key_secret: false, has_identity_code: false },
+          bilibili_web: { room_id: '', has_sessdata: false, uid: 0 },
+        });
+        const setupForm = reactive({
+          adapter: 'bilibili',
+          app_id: '',
+          access_key_id: '',
+          access_key_secret: '',
+          identity_code: '',
+          room_id: '',
+          sessdata: '',
+          buvid3: '',
+        });
+        const qrId = ref(''), qrImage = ref(''), qrStatus = ref(''), qrMessage = ref(''), qrUid = ref(0), qrLoading = ref(false);
+        let qrPollTimer = null, qrPollErrors = 0, qrPollSeq = 0;
+        function adapterLabel(name) {
+          return ({ bilibili: '官方开放平台', bilibili_web: '扫码直连', mock: '离线体验' })[name] || name;
+        }
+        const setupModeSwitchWarning = computed(() => {
+          const cur = setupState.adapter, next = setupForm.adapter;
+          if ((cur === 'bilibili' && next === 'bilibili_web') || (cur === 'bilibili_web' && next === 'bilibili')) {
+            return '提示：官方开放平台使用 open_id，扫码直连使用数字 UID；在两种模式间切换时，建议在直播间隙或清空旧队列后再切，避免同一观众被识别为两条记录。';
+          }
+          return '';
+        });
+        function stopQrPoll() {
+          qrPollSeq += 1;
+          if (qrPollTimer) { clearTimeout(qrPollTimer); qrPollTimer = null; }
+          qrPollErrors = 0;
+        }
+        function onSetupClose() {
+          stopQrPoll();
+        }
+        function syncSetupForm() {
+          setupForm.adapter = setupState.needs_setup ? 'bilibili' : (setupState.adapter || 'mock');
+          setupForm.app_id = setupState.bilibili.app_id || '';
+          setupForm.access_key_id = '';
+          setupForm.access_key_secret = '';
+          setupForm.identity_code = '';
+          setupForm.room_id = setupState.bilibili_web.room_id || '';
+          setupForm.sessdata = '';
+          setupForm.buvid3 = '';
+        }
+        async function loadSetup(autoOpen = false) {
+          try {
+            const data = await LiveQueue.request('/api/admin/setup');
+            setupState.needs_setup = Boolean(data.needs_setup);
+            setupState.adapter = data.adapter || 'mock';
+            Object.assign(setupState.bilibili, data.bilibili || {});
+            Object.assign(setupState.bilibili_web, data.bilibili_web || {});
+            if (autoOpen && setupState.needs_setup && setupDialog.value && !setupDialog.value.open) {
+              await openSetup();
+            }
+          } catch (_) {
+            // 首次尚未连上或令牌异常时由主连接状态提示，不阻断页面渲染
+          }
+        }
+        async function openSetup() {
+          setupError.value = '';
+          stopQrPoll();
+          qrId.value = ''; qrImage.value = ''; qrStatus.value = ''; qrMessage.value = ''; qrUid.value = 0;
+          syncSetupForm();
+          await nextTick();
+          if (setupDialog.value && !setupDialog.value.open) setupDialog.value.showModal();
+        }
+        async function pollQrOnce() {
+          const activeId = qrId.value;
+          const seq = qrPollSeq;
+          if (!activeId) { stopQrPoll(); return; }
+          try {
+            const res = await LiveQueue.request('/api/admin/bilibili-web/qr-poll?qr_id=' + encodeURIComponent(activeId));
+            if (seq !== qrPollSeq || qrId.value !== activeId) return;
+            qrPollErrors = 0;
+            qrStatus.value = res.status || '';
+            qrMessage.value = res.message || '';
+            if (res.status === 'confirmed') {
+              qrUid.value = res.uid || 0;
+              stopQrPoll();
+              return;
+            }
+            if (res.status === 'expired' || res.status === 'error') {
+              stopQrPoll();
+              return;
+            }
+          } catch (failure) {
+            if (seq !== qrPollSeq || qrId.value !== activeId) return;
+            qrPollErrors += 1;
+            if (qrPollErrors >= 3) {
+              qrMessage.value = failure.message;
+              stopQrPoll();
+              return;
+            }
+          }
+          if (seq === qrPollSeq && qrId.value === activeId) {
+            qrPollTimer = setTimeout(pollQrOnce, 2000);
+          }
+        }
+        async function startQrLogin() {
+          if (qrLoading.value) return;
+          stopQrPoll();
+          qrLoading.value = true;
+          setupError.value = '';
+          qrStatus.value = '';
+          qrUid.value = 0;
+          qrMessage.value = '正在向 B 站请求登录二维码…';
+          try {
+            const res = await LiveQueue.request('/api/admin/bilibili-web/qr-start', { method: 'POST' });
+            qrId.value = res.qr_id;
+            qrImage.value = res.svg_data_uri;
+            qrStatus.value = 'waiting';
+            qrMessage.value = '请使用手机 B 站 App 扫描二维码';
+            qrPollTimer = setTimeout(pollQrOnce, 2000);
+          } catch (failure) {
+            qrMessage.value = '';
+            setupError.value = failure.message;
+          } finally {
+            qrLoading.value = false;
+          }
+        }
+        async function saveSetup() {
+          if (setupSaving.value) return;
+          setupSaving.value = true;
+          setupError.value = '';
+          error.value = '';
+          try {
+            const payload = {
+              adapter: setupForm.adapter,
+              app_id: setupForm.app_id,
+              access_key_id: setupForm.access_key_id,
+              access_key_secret: setupForm.access_key_secret,
+              identity_code: setupForm.identity_code,
+              room_id: setupForm.room_id,
+              sessdata: setupForm.sessdata,
+              buvid3: setupForm.buvid3,
+              qr_id: qrStatus.value === 'confirmed' ? qrId.value : '',
+            };
+            const data = await LiveQueue.request('/api/admin/setup', { method: 'POST', body: payload });
+            setupState.needs_setup = Boolean(data.needs_setup);
+            setupState.adapter = data.adapter || 'mock';
+            Object.assign(setupState.bilibili, data.bilibili || {});
+            Object.assign(setupState.bilibili_web, data.bilibili_web || {});
+            stopQrPoll();
+            qrId.value = ''; qrImage.value = ''; qrStatus.value = ''; qrMessage.value = ''; qrUid.value = 0;
+            setupDialog.value?.close();
+            notice.value = `接入配置已保存并热切换为「${adapterLabel(setupState.adapter)}」，无需重启。`;
+          } catch (failure) {
+            setupError.value = failure.message;
+          } finally {
+            setupSaving.value = false;
+          }
+        }
+        function onBeforeUnload(event) {
+          if (!shutDown.value) {
+            event.preventDefault();
+            event.returnValue = '';
+          }
+        }
+        onMounted(() => {
+          clockTimer = setInterval(() => { nowMs.value = Date.now(); }, 15000);
+          window.addEventListener('beforeunload', onBeforeUnload);
+          loadSetup(true);
+        });
+        onUnmounted(() => {
+          clearInterval(clockTimer);
+          stopQrPoll();
+          window.removeEventListener('beforeunload', onBeforeUnload);
+        });
+        function manualGuardText(mg) {
+          if (!mg) return '';
+          if (mg.expires_at == null) return '手动·永久';
+          const days = Math.max(1, Math.ceil((mg.expires_at - nowMs.value) / 86400000));
+          return `手动·剩${days}天`;
+        }
+        function servingDuration(entry) {
+          const start = entry?.served_at || entry?.updated_at;
+          if (!start) return '已服务 0 分钟';
+          const minutes = Math.max(0, Math.floor((nowMs.value - start) / 60000));
+          return minutes < 1 ? '已服务不足 1 分钟' : `已服务 ${minutes} 分钟`;
+        }
+
+        const noteDrafts = reactive({}), dirtyNotes = reactive({});
+        const add = reactive({ uid: '', nickname: '', note: '', guard_level: 0, amount: '0' });
+        const paymentDialog = ref(null), paymentEdit = ref(null);
+        const sim = reactive({ uid: '10001', nickname: '测试观众', text: '排队 测试备注', amount: '5',
+          guard_level: 0, fans_medal_level: 0, fans_medal_wearing: false, paid: true,
+          gift_name: '', blind_gift_name: '', blind_output_amount: '' });
+        const rulesDirty = ref(false);
+        const rulesDraft = reactive({
+          require_follow: false,
+          require_medal: false,
+          require_medal_wearing: false,
+          medal_level_enabled: false,
+          min_medal_level: 1,
+          require_guard: false,
+          guard_priority_enabled: true,
+          gift_priority_enabled: true,
+          priority_order: 'guard_first',
+          gift_amount_enabled: true,
+          min_gift_price: '5',
+          gift_name_enabled: false,
+          priority_gift_names_text: '',
+          blind_box_mode: 'cost',
+        });
+        function onToggleMedal() {
+          rulesDirty.value = true;
+          if (!rulesDraft.require_medal) {
+            rulesDraft.require_medal_wearing = false;
+            rulesDraft.medal_level_enabled = false;
+          }
+        }
+        async function saveRules() {
+          const names = String(rulesDraft.priority_gift_names_text || '')
+            .split(/[,，\n\r]+/)
+            .map(item => item.trim())
+            .filter(Boolean)
+            .slice(0, 50);
+          const lv = rulesDraft.require_medal && rulesDraft.medal_level_enabled
+            ? Math.max(1, Math.min(200, Math.trunc(Number(rulesDraft.min_medal_level) || 1)))
+            : 0;
+          const payload = {
+            require_follow: Boolean(rulesDraft.require_follow),
+            require_medal: Boolean(rulesDraft.require_medal),
+            require_medal_wearing: Boolean(rulesDraft.require_medal && rulesDraft.require_medal_wearing),
+            require_medal_level: lv,
+            require_guard: Boolean(rulesDraft.require_guard),
+            guard_priority_enabled: Boolean(rulesDraft.guard_priority_enabled),
+            gift_priority_enabled: Boolean(rulesDraft.gift_priority_enabled),
+            priority_order: rulesDraft.priority_order === 'gift_first' ? 'gift_first' : 'guard_first',
+            gift_amount_enabled: Boolean(rulesDraft.gift_amount_enabled),
+            min_gift_price: String(rulesDraft.min_gift_price ?? '0').trim() || '0',
+            gift_name_enabled: Boolean(rulesDraft.gift_name_enabled),
+            priority_gift_names: names,
+            blind_box_mode: rulesDraft.blind_box_mode === 'output' ? 'output' : 'cost',
+          };
+          if (await run('rules', payload)) {
+            rulesDirty.value = false;
+          }
+        }
+        const disabled = computed(() => busy.value || shuttingDown.value || shutDown.value || !queue.ready.value || (!queue.connected.value && !queue.httpAvailable.value));
+        watch(s, value => {
+          if (!displayDirty.value) Object.assign(displayDraft, {
+            overlay_font_size: value.display.font_size,
+            overlay_name_font_size: value.display.name_font_size ?? value.display.font_size ?? 23,
+            overlay_badge_font_size: value.display.badge_font_size ?? 14,
+            overlay_stats_font_size: value.display.stats_font_size ?? 22,
+            overlay_ui_scale: value.display.ui_scale ?? 100,
+            overlay_visible_count: value.display.visible_count,
+            overlay_hold_visible_count: value.display.hold_visible_count ?? 4,
+            overlay_scroll_speed: value.display.scroll_speed,
+            overlay_theme: value.display.theme || 'starlight',
+            overlay_opacity: value.display.opacity ?? 90,
+          });
+          if (!announcementDirty.value) {
+            announcementDraft.value = value.announcement;
+            announcementFontSizeDraft.value = value.display?.announcement_font_size ?? 22;
+          }
+          if (!rulesDirty.value && value.rules) {
+            const r = value.rules;
+            rulesDraft.require_follow = Boolean(r.require_follow);
+            rulesDraft.require_medal = Boolean(r.require_medal);
+            rulesDraft.require_medal_wearing = Boolean(r.require_medal_wearing);
+            rulesDraft.medal_level_enabled = Number(r.require_medal_level || 0) > 0;
+            rulesDraft.min_medal_level = Number(r.require_medal_level || 0) > 0 ? Number(r.require_medal_level) : 1;
+            rulesDraft.require_guard = Boolean(r.require_guard);
+            rulesDraft.guard_priority_enabled = r.guard_priority_enabled !== false;
+            rulesDraft.gift_priority_enabled = Boolean(r.gift_priority_enabled);
+            rulesDraft.priority_order = r.priority_order === 'gift_first' ? 'gift_first' : 'guard_first';
+            rulesDraft.gift_amount_enabled = Boolean(r.gift_amount_enabled);
+            rulesDraft.min_gift_price = String(r.min_gift_price ?? '5');
+            rulesDraft.gift_name_enabled = Boolean(r.gift_name_enabled);
+            rulesDraft.priority_gift_names_text = Array.isArray(r.priority_gift_names) ? r.priority_gift_names.join(', ') : '';
+            rulesDraft.blind_box_mode = r.blind_box_mode === 'output' ? 'output' : 'cost';
+          }
+          const allEntries = [value.serving, ...value.main, ...value.hold].filter(Boolean);
+          const active = new Set(allEntries.map(entry => String(entry.cycle_id)));
+          for (const entry of allEntries) {
+            if (!dirtyNotes[entry.cycle_id]) noteDrafts[entry.cycle_id] = entry.note;
+          }
+          for (const id of Object.keys(noteDrafts)) {
+            if (!active.has(id)) { delete noteDrafts[id]; delete dirtyNotes[id]; }
+          }
+          if (paymentEdit.value && !allEntries.some(
+            entry => entry.uid === paymentEdit.value.uid && entry.cycle_id === paymentEdit.value.cycle_id
+          )) paymentDialog.value?.close();
+        });
+        const identity = entry => ({ uid: entry.uid, cycle_id: entry.cycle_id });
+        async function perform(job, success = '操作成功') {
+          if (disabled.value) return false;
+          busy.value = true; error.value = ''; notice.value = '';
+          try {
+            const result = await job();
+            notice.value = result?.ignored ? '事件已忽略：非排队指令、免费礼物或金额为零' : success;
+            return true;
+          } catch (failure) { error.value = failure.message; return false; }
+          finally { busy.value = false; }
+        }
+        async function run(action, values = {}) {
+          if (disabled.value) return false;
+          return perform(() => queue.act(action, values));
+        }
+        async function changeQueueRequirement(event) {
+          const next = event.target.value;
+          const ok = await run('queue_requirement', { queue_requirement: next });
+          if (!ok) event.target.value = s.value.queue_requirement || 'all';
+        }
+        function hold(entry) {
+          return run('hold', identity(entry));
+        }
+        async function saveNote(entry) {
+          const text = noteDrafts[entry.cycle_id];
+          if (await run('note', { ...identity(entry), note: text })) {
+            if (noteDrafts[entry.cycle_id] === text) {
+              delete dirtyNotes[entry.cycle_id];
+              const current = [s.value.serving, ...s.value.main, ...s.value.hold].find(
+                item => item && item.cycle_id === entry.cycle_id
+              );
+              if (current) noteDrafts[entry.cycle_id] = current.note;
+            }
+          }
+        }
+        async function saveAnnouncement(text) {
+          const before = announcementDraft.value;
+          const size = Math.max(12, Math.min(60, Math.trunc(Number(announcementFontSizeDraft.value) || 22)));
+          if (await run('announcement', { announcement: text, overlay_announcement_font_size: size })) {
+            if (announcementDraft.value === before) {
+              announcementDirty.value = false;
+              announcementDraft.value = s.value.announcement;
+              announcementFontSizeDraft.value = s.value.display?.announcement_font_size ?? size;
+            }
+          }
+        }
+        function startEditHoldTitle() {
+          holdTitleDraft.value = holdTitle.value;
+          editingHoldTitle.value = true;
+        }
+        async function saveHoldTitle() {
+          if (await run('hold_title', { hold_title: holdTitleDraft.value })) {
+            editingHoldTitle.value = false;
+          }
+        }
+        function onMasterFontInput(raw) {
+          const base = Math.max(12, Math.min(48, Math.trunc(Number(raw) || 22)));
+          displayDraft.overlay_font_size = base;
+          displayDraft.overlay_name_font_size = Math.max(14, Math.min(60, Math.round(base * 1.05)));
+          displayDraft.overlay_badge_font_size = Math.max(10, Math.min(40, Math.round(base * 0.62)));
+          displayDraft.overlay_stats_font_size = Math.max(12, Math.min(48, Math.round(base * 0.88)));
+          displayDirty.value = true;
+        }
+        async function applyLayoutPreset(mode) {
+          const presets = {
+            compact: { overlay_ui_scale: 72, overlay_font_size: 16, overlay_name_font_size: 18,
+              overlay_badge_font_size: 11, overlay_stats_font_size: 14,
+              overlay_visible_count: 6, overlay_hold_visible_count: 3 },
+            standard: { overlay_ui_scale: 100, overlay_font_size: 22, overlay_name_font_size: 23,
+              overlay_badge_font_size: 14, overlay_stats_font_size: 20,
+              overlay_visible_count: 10, overlay_hold_visible_count: 4 },
+            large: { overlay_ui_scale: 112, overlay_font_size: 28, overlay_name_font_size: 30,
+              overlay_badge_font_size: 18, overlay_stats_font_size: 25,
+              overlay_visible_count: 8, overlay_hold_visible_count: 4 },
+          };
+          const chosen = presets[mode];
+          if (!chosen) return;
+          if (mode === 'compact') previewWidth.value = 380;
+          else if (mode === 'standard') previewWidth.value = 540;
+          else previewWidth.value = 720;
+          Object.assign(displayDraft, chosen);
+          displayDirty.value = true;
+          await saveDisplay();
+        }
+        async function saveDisplay() {
+          const draft = { ...displayDraft };
+          const ok = await run('display', draft);
+          if (ok && JSON.stringify(draft) === JSON.stringify(displayDraft)) displayDirty.value = false;
+          return ok;
+        }
+        async function selectTheme(themeId) {
+          const prevTheme = displayDraft.overlay_theme;
+          const prevDirty = displayDirty.value;
+          displayDraft.overlay_theme = themeId;
+          displayDirty.value = true;
+          const ok = await saveDisplay();
+          if (!ok && displayDraft.overlay_theme === themeId) {
+            displayDraft.overlay_theme = prevTheme;
+            displayDirty.value = prevDirty;
+          }
+        }
+        async function shutdownServer() {
+          if (shuttingDown.value || shutDown.value) return;
+          shuttingDown.value = true; error.value = ''; notice.value = '';
+          try {
+            await LiveQueue.request('/api/admin/shutdown', { method: 'POST' });
+            shutDown.value = true;
+            showPreview.value = false;
+            queue.stop();
+            notice.value = '排队机已安全关闭，现在可以直接关闭此网页啦。';
+          } catch (failure) { error.value = failure.message; }
+          finally { shuttingDown.value = false; }
+        }
+        function clearQueue(holdOnly) {
+          const values = { expected_revision: s.value.revision };
+          return run(holdOnly ? 'clear_hold' : 'clear_main', values);
+        }
+        async function addUser() {
+          const draft = { ...add };
+          const gl = Number(draft.guard_level) || 0;
+          const values = { uid: draft.uid.trim(), nickname: draft.nickname.trim(), note: draft.note,
+            captain: gl > 0, guard_level: gl, amount: String(draft.amount) };
+          if (await run('add', values)) {
+            if (JSON.stringify(add) === JSON.stringify(draft)) Object.assign(add, { uid: '', nickname: '', note: '', guard_level: 0, amount: '0' });
+          }
+        }
+        const paymentStaleWarning = computed(() => {
+          if (!paymentEdit.value) return '';
+          const live = [s.value.serving, ...s.value.main, ...s.value.hold].find(
+            entry => entry && entry.uid === paymentEdit.value.uid && entry.cycle_id === paymentEdit.value.cycle_id
+          );
+          if (!live || live.updated_at === paymentEdit.value.expected_updated_at) return '';
+          return `注意：该用户在您打开窗口后已有新变化（当前累计 ¥${live.raw_amount}），直接保存将被拦截，请取消后重新打开核对。`;
+        });
+        async function openPayment(entry) {
+          if (disabled.value) return;
+          error.value = '';
+          const gl = entry.tier === 'captain' ? (entry.guard_level || 3) : 0;
+          paymentEdit.value = { ...identity(entry), nickname: entry.nickname,
+            guard_level: gl, amount: entry.raw_amount, expected_updated_at: entry.updated_at };
+          await nextTick();
+          paymentDialog.value.showModal();
+        }
+        async function savePayment() {
+          if (!paymentEdit.value) return;
+          const draft = paymentEdit.value;
+          const gl = Number(draft.guard_level) || 0;
+          if (await run('set_payment', { uid: draft.uid, cycle_id: draft.cycle_id,
+            captain: gl > 0, guard_level: gl, amount: String(draft.amount),
+            expected_updated_at: draft.expected_updated_at })) paymentDialog.value.close();
+        }
+        function simulate(kind) {
+          const gl = Number(sim.guard_level) || 0;
+          const medal = Math.max(0, Math.min(200, Math.trunc(Number(sim.fans_medal_level) || 0)));
+          return perform(() => queue.simulate({ kind, uid: sim.uid.trim(), nickname: sim.nickname.trim(),
+            text: sim.text, guard_level: gl, paid: sim.paid,
+            fans_medal_level: medal, fans_medal_wearing: Boolean(sim.fans_medal_wearing),
+            gift_name: String(sim.gift_name || '').trim(),
+            blind_gift_name: String(sim.blind_gift_name || '').trim(),
+            blind_output_amount: String(sim.blind_output_amount ?? '').trim(),
+            amount: String(sim.amount) }), '模拟事件已处理');
+        }
+        async function fetchOverlayLink() {
+          const result = await LiveQueue.request('/api/admin/overlay-link');
+          overlayUrl.value = result.url;
+          const parsed = new URL(result.url, location.href);
+          previewUrl.value = parsed.pathname + parsed.search;
+          return result.url;
+        }
+        async function togglePreview() {
+          if (showPreview.value) { showPreview.value = false; return; }
+          loadingPreview.value = true; error.value = '';
+          try {
+            if (!previewUrl.value) await fetchOverlayLink();
+            showPreview.value = true;
+          } catch (failure) { error.value = failure.message; }
+          finally { loadingPreview.value = false; }
+        }
+        async function copyOverlay() {
+          copying.value = true; error.value = ''; notice.value = '';
+          try {
+            const url = await fetchOverlayLink();
+            notice.value = await LiveQueue.copyText(url) ? 'OBS 展示链接已复制，可直接粘贴到浏览器源'
+              : '浏览器未允许自动复制，请选中上方完整链接手动复制';
+          } catch (failure) { error.value = failure.message; }
+          finally { copying.value = false; }
+        }
+        return { s, connected: queue.connected, httpAvailable: queue.httpAvailable, ready: queue.ready, connectionError: queue.error,
+          themes, themeName,
+          actionName: action => ({add:'添加用户',next:'完成并下一位',delete:'删除用户',
+            clear_main:'清空主队列',clear_hold:'清空保留队列',hold:'移入保留',restore:'恢复优先',
+            top:'手动置顶',note:'修改备注',set_payment:'修改身份金额',accepting:'接收开关',
+            queue_requirement:'修改排队条件',rules:'修改排队与插队规则',announcement:'滚动说明',hold_title:'修改保留区名称',display:'展示设置'}[action] || '管理操作'),
+          busy, copying, shuttingDown, shutDown, notice, error, disabled, dockExpanded, overlayUrl, previewUrl, showPreview, loadingPreview, previewScale, previewWidth,
+          togglePreview, selectTheme, onMasterFontInput, applyLayoutPreset, shutdownServer, announcementDraft, announcementFontSizeDraft, announcementDirty,
+          holdTitle, editingHoldTitle, holdTitleDraft, startEditHoldTitle, saveHoldTitle,
+          displayDraft, displayDirty, saveDisplay,
+          rulesDraft, rulesDirty, onToggleMedal, saveRules,
+          searchQuery, searchTerm, filteredMain, filteredHold, speedZeroHiddenWarning, servingDuration, manualGuardText,
+          noteDrafts, dirtyNotes, add, sim, identity, run, changeQueueRequirement, hold, saveNote, saveAnnouncement,
+          paymentDialog, paymentEdit, paymentStaleWarning, openPayment, savePayment,
+          setupDialog, setupState, setupForm, setupSaving, setupError, setupModeSwitchWarning,
+          adapterLabel, openSetup, onSetupClose, saveSetup,
+          qrImage, qrStatus, qrMessage, qrUid, qrLoading, startQrLogin,
+          clearQueue, addUser, simulate, copyOverlay, tierName: LiveQueue.tierName,
+          tierClass: LiveQueue.tierClass, timeText: LiveQueue.timeText };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

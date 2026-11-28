@@ -1,0 +1,2 @@
+# 标记内置的第三方 Vue 3 发行文件为 vendored，避免 GitHub 误将项目主语言统计为 JavaScript
+static/vue.global.prod.js linguist-vendored

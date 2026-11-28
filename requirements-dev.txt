@@ -1,0 +1,5 @@
+-r requirements.txt
+# Starlette TestClient uses httpx2; keep httpx in requirements.txt for platform adapters.
+httpx2>=2,<3
+pytest>=8,<10
+pytest-asyncio>=0.24,<2

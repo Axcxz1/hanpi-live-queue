@@ -1,0 +1,47 @@
+# Local configuration and credentials
+config.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# SQLite databases, journals and local backups
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+backups/
+
+# Python environments and caches
+.venv/
+venv/
+env/
+runtime/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+
+# Local verification and editor files
+.verification/
+*.log
+*.pid
+*.lock
+*.tmp
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
