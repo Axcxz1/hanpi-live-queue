@@ -335,7 +335,7 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             await self._api(client, "/v2/app/heartbeat", {"game_id": game_id})
 
     async def run(self):
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
             while True:
                 game_id, tasks = None, []
                 try:

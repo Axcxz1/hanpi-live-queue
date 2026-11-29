@@ -100,7 +100,7 @@ async def qr_generate(client: httpx.AsyncClient | None = None) -> tuple[str, str
     }
     own_client = client is None
     if own_client:
-        client = httpx.AsyncClient(timeout=15)
+        client = httpx.AsyncClient(timeout=15, trust_env=False)
     try:
         resp = await client.get(
             "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
@@ -134,7 +134,7 @@ async def qr_poll(qrcode_key: str, client: httpx.AsyncClient | None = None) -> d
     }
     own_client = client is None
     if own_client:
-        client = httpx.AsyncClient(timeout=15, follow_redirects=True)
+        client = httpx.AsyncClient(timeout=15, follow_redirects=True, trust_env=False)
     try:
         resp = await client.get(
             "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
@@ -659,7 +659,7 @@ class BilibiliWebAdapter(BaseAdapter):
             )
         backoff_idx = 0
         host_idx = 0
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
             while True:
                 tasks = []
                 ready = asyncio.Event()

@@ -366,7 +366,7 @@ async def lifespan(app: FastAPI):
     app.state.shutdown_tasks = set()
     app.state.qr_sessions = {}
     app.state.adapter_lock = asyncio.Lock()
-    app.state.adapter_task = asyncio.create_task(adapter.run(), name="live-adapter")
+    app.state.adapter_task = _start_adapter_task(adapter)
     local_host = config["host"]
     if local_host in ("0.0.0.0", "::"):
         local_host = "127.0.0.1"
@@ -613,8 +613,23 @@ async def save_setup(body: SetupBody, request: Request):
             except Exception as exc:
                 log.warning("停止旧适配器任务时出现异常（%s），继续启动新适配器", type(exc).__name__)
         target_app.state.config = candidate
-        target_app.state.adapter_task = asyncio.create_task(new_adapter.run(), name="live-adapter")
+        target_app.state.adapter_task = _start_adapter_task(new_adapter)
         return _sanitized_setup(candidate)
+
+
+def _start_adapter_task(adapter) -> asyncio.Task:
+    """启动适配器后台任务，并在异常退出时立即记录日志。"""
+    task = asyncio.create_task(adapter.run(), name="live-adapter")
+
+    def _on_done(done_task: asyncio.Task):
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            log.error("B站适配器后台任务异常退出（%s）：%s", type(exc).__name__, exc)
+
+    task.add_done_callback(_on_done)
+    return task
 
 
 def _trigger_shutdown(target_app: FastAPI, delay: float = 0.0) -> bool:
