@@ -2,3 +2,5 @@
 static/vue.global.prod.js linguist-vendored
 # 防止跨平台 autocrlf 破坏 UTF-16 编码的 VBS 启动脚本
 *.vbs -text
+# 批处理脚本必须保持 CRLF，否则 goto / 多行 if 块在 cmd 下会失效
+*.bat text eol=crlf

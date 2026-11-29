@@ -166,6 +166,19 @@ python -m pytest tests -q
 
 测试使用临时真实 SQLite 数据库，不修改直播数据库，覆盖并发弹幕与礼物、门槛累计、金额排序、老舰长升级、服务位锁定、保留区多次往返、完单归零、事件去重、暂停、清空隔离、事务回滚、旧库迁移、说明实时更新及事件循环隔离。
 
+### 异常注入与压力自检
+
+`tests/test_hostile.py` 专测“坏数据”和“规模”：撤销记录损坏、超长/空/负数字段、金额非法输入、同一推送重复 100 次、同一 `request_id` 连点、同 UID 连击累计、数据库唯一约束兜底、混合操作后不变量、弹幕指令误判边界，以及 1000 人压测并打印耗时明细。
+
+```bash
+python tests/test_hostile.py --quick   # 约 2 秒，跳过千人压测
+python tests/test_hostile.py           # 约 5 秒，含压测与耗时数字
+```
+
+自检全程使用内存数据库，不读写 `queue.db`、不监听端口、不访问网络，**可以在直播中运行**。
+
+Windows 下可直接双击仓库根目录的 `自检.bat`：它会依次运行异常注入自检和完整测试套件，并汇总结果。传参数则只传给自检（如 `自检.bat --quick`），且结束后不停留等待按键。
+
 ## 文件结构
 
 ```text
@@ -184,6 +197,7 @@ tests/test_concurrency.py
 tests/test_bilibili_adapter.py
 tests/test_bilibili_web_adapter.py
 tests/test_regressions.py
+tests/test_hostile.py
 tests/test_overlay_scroll.cjs
 pytest.ini
 启动憨批排队机.vbs
