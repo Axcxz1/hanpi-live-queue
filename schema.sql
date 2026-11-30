@@ -17,8 +17,9 @@ CREATE TABLE IF NOT EXISTS app_state (
     gift_name_enabled INTEGER NOT NULL DEFAULT 0 CHECK (gift_name_enabled IN (0, 1)),
     priority_gift_names TEXT NOT NULL DEFAULT '[]',
     blind_box_mode TEXT NOT NULL DEFAULT 'cost' CHECK (blind_box_mode IN ('cost', 'output')),
+    allow_free_hold INTEGER NOT NULL DEFAULT 1 CHECK (allow_free_hold IN (0, 1)),
     announcement TEXT NOT NULL DEFAULT '',
-    hold_title TEXT NOT NULL DEFAULT '付费保留队列',
+    hold_title TEXT NOT NULL DEFAULT '过号保留区',
     overlay_font_size INTEGER NOT NULL DEFAULT 23 CHECK (overlay_font_size BETWEEN 12 AND 48),
     overlay_name_font_size INTEGER NOT NULL DEFAULT 23 CHECK (overlay_name_font_size BETWEEN 14 AND 60),
     overlay_badge_font_size INTEGER NOT NULL DEFAULT 14 CHECK (overlay_badge_font_size BETWEEN 10 AND 40),
@@ -56,8 +57,7 @@ CREATE TABLE IF NOT EXISTS queue_entries (
     restore_seq INTEGER,
     manual_top_seq INTEGER,
     CHECK (
-        (location = 'hold' AND hold_at IS NOT NULL AND hold_seq IS NOT NULL
-            AND tier IN ('captain', 'gift'))
+        (location = 'hold' AND hold_at IS NOT NULL AND hold_seq IS NOT NULL)
         OR (location <> 'hold' AND hold_at IS NULL AND hold_seq IS NULL)
     ),
     CHECK ((restored_at IS NULL AND restore_seq IS NULL)

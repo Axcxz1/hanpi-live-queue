@@ -394,6 +394,8 @@
                 </select>
               </label>
             </div>
+            <label class="rule-check space-top"><input type="checkbox" v-model="rulesDraft.allow_free_hold" @change="rulesDirty = true"> 允许普通粉丝移入保留区（不限制身份）</label>
+            <p class="hint">关闭后仅限大航海或礼物插队用户移入保留区；保留区标题可直接在右侧保留区点“改名”自定义。</p>
             <button class="primary space-top" style="width:100%" type="submit" :disabled="disabled">保存排队与插队规则</button>
           </form>
         </details>
@@ -591,7 +593,7 @@
           </template>
           <p v-else class="muted space-top">服务位为空，点击左侧“开始服务下一位”。</p>
           <div class="actions space-top">
-            <button v-if="s.serving" :disabled="disabled || s.serving.tier === 'free'" @click="hold(s.serving)">移入保留队列</button>
+            <button v-if="s.serving" :disabled="disabled || (!s.rules?.allow_free_hold && s.serving.tier === 'free')" @click="hold(s.serving)">移入保留队列</button>
             <button v-if="s.serving" :disabled="disabled" @click="openPayment(s.serving)">改身份/金额</button>
           </div>
         </section>
@@ -610,7 +612,7 @@
               <div class="actions row-actions">
                 <button :disabled="disabled" @click="openPayment(entry)">改身份/金额</button>
                 <button :disabled="disabled || entry.restore_seq !== null" @click="run('top', identity(entry))">手动置顶</button>
-                <button :disabled="disabled || entry.tier === 'free'" @click="hold(entry)">移入保留</button>
+                <button :disabled="disabled || (!s.rules?.allow_free_hold && entry.tier === 'free')" @click="hold(entry)">移入保留</button>
                 <button class="danger" :disabled="disabled" @click="run('delete', identity(entry))">删除</button>
               </div>
             </div>
@@ -628,7 +630,7 @@
             <span class="badge">{{ searchTerm ? filteredHold.length + ' / ' + s.hold.length : s.hold.length }} 人 · 跨场次保留</span>
           </div>
           <form v-if="editingHoldTitle" class="note-editor space-top" @submit.prevent="saveHoldTitle">
-            <input v-model="holdTitleDraft" maxlength="20" placeholder="留空恢复默认“付费保留队列”" aria-label="自定义保留队列名称">
+            <input v-model="holdTitleDraft" maxlength="20" placeholder="留空恢复默认“过号保留区”" aria-label="自定义保留队列名称">
             <button class="primary" type="submit" :disabled="disabled">保存</button>
             <button type="button" :disabled="busy" @click="editingHoldTitle = false">取消</button>
           </form>
@@ -802,7 +804,7 @@
         const busy = ref(false), copying = ref(false), shuttingDown = ref(false), shutDown = ref(false), notice = ref(''), error = ref('');
         const overlayUrl = ref(''), previewUrl = ref(''), showPreview = ref(false), loadingPreview = ref(false), previewScale = ref(0.85), previewWidth = ref(540);
         const announcementDraft = ref(''), announcementFontSizeDraft = ref(22), announcementDirty = ref(false);
-        const holdTitle = computed(() => s.value.display?.hold_title || '付费保留队列');
+        const holdTitle = computed(() => s.value.display?.hold_title || '过号保留区');
         const editingHoldTitle = ref(false), holdTitleDraft = ref('');
         const displayDirty = ref(false);
         const displayDraft = reactive({
@@ -1052,6 +1054,7 @@
           gift_name_enabled: false,
           priority_gift_names_text: '',
           blind_box_mode: 'cost',
+          allow_free_hold: true,
         });
         function onToggleMedal() {
           rulesDirty.value = true;
@@ -1083,6 +1086,7 @@
             gift_name_enabled: Boolean(rulesDraft.gift_name_enabled),
             priority_gift_names: names,
             blind_box_mode: rulesDraft.blind_box_mode === 'output' ? 'output' : 'cost',
+            allow_free_hold: Boolean(rulesDraft.allow_free_hold),
           };
           if (await run('rules', payload)) {
             rulesDirty.value = false;
@@ -1123,6 +1127,7 @@
             rulesDraft.gift_name_enabled = Boolean(r.gift_name_enabled);
             rulesDraft.priority_gift_names_text = Array.isArray(r.priority_gift_names) ? r.priority_gift_names.join(', ') : '';
             rulesDraft.blind_box_mode = r.blind_box_mode === 'output' ? 'output' : 'cost';
+            rulesDraft.allow_free_hold = r.allow_free_hold !== false;
           }
           const allEntries = [value.serving, ...value.main, ...value.hold].filter(Boolean);
           const active = new Set(allEntries.map(entry => String(entry.cycle_id)));

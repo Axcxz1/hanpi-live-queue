@@ -16,7 +16,7 @@ from adapters.base import (
 )
 
 log = logging.getLogger(__name__)
-DEFAULT_HOLD_TITLE = "付费保留队列"
+DEFAULT_HOLD_TITLE = "过号保留区"
 MANUAL_GUARD_DURATION_MS = {
     1: None,                  # 总督：永久维持
     2: 180 * 86400 * 1000,    # 提督：180 天
@@ -134,7 +134,8 @@ class QueueCore:
                     ("gift_name_enabled", "INTEGER NOT NULL DEFAULT 0"),
                     ("priority_gift_names", "TEXT NOT NULL DEFAULT '[]'"),
                     ("blind_box_mode", "TEXT NOT NULL DEFAULT 'cost'"),
-                    ("hold_title", "TEXT NOT NULL DEFAULT '付费保留队列'"),
+                    ("allow_free_hold", "INTEGER NOT NULL DEFAULT 1"),
+                    ("hold_title", "TEXT NOT NULL DEFAULT '过号保留区'"),
                     ("overlay_font_size", "INTEGER NOT NULL DEFAULT 23"),
                     ("overlay_name_font_size", "INTEGER NOT NULL DEFAULT 23"),
                     ("overlay_badge_font_size", "INTEGER NOT NULL DEFAULT 14"),
@@ -159,6 +160,11 @@ class QueueCore:
                         )
                     elif old_req == "guard":
                         self.db.execute("UPDATE app_state SET require_guard=1 WHERE id=1")
+                if "allow_free_hold" not in columns:
+                    self.db.execute(
+                        "UPDATE app_state SET hold_title=? WHERE id=1 AND hold_title='付费保留队列'",
+                        (DEFAULT_HOLD_TITLE,),
+                    )
                 entry_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(queue_entries)")}
                 if "guard_level" not in entry_columns:
                     self.db.execute(
@@ -178,6 +184,11 @@ class QueueCore:
                     UPDATE queue_entries SET served_at = updated_at
                     WHERE location = 'serving' AND served_at IS NULL
                 """)
+                qe_sql_row = self.db.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='queue_entries'"
+                ).fetchone()
+                if qe_sql_row and "tier IN ('captain', 'gift')" in (qe_sql_row["sql"] or ""):
+                    self._migrate_queue_entries_hold_check()
                 pending_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(pending_payments)")}
                 if "guard_level_pending" not in pending_columns:
                     self.db.execute(
@@ -230,6 +241,67 @@ class QueueCore:
             self._release_process_lock()
             self._undo_cache = None
             self.subscribers.clear()
+
+    def _migrate_queue_entries_hold_check(self):
+        """升级旧库 queue_entries 表结构：移除 hold 行必须为付费身份的静态 CHECK，改由 allow_free_hold 控制。"""
+        cols = (
+            "id, uid, nickname, note, tier, guard_level, raw_amount_milli, "
+            "gift_priority_hit, location, enqueued_at, updated_at, served_at, "
+            "hold_at, hold_seq, restored_at, restore_seq, manual_top_seq"
+        )
+        self.db.execute("ALTER TABLE queue_entries RENAME TO _queue_entries_old")
+        self.db.execute("""
+            CREATE TABLE queue_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL UNIQUE,
+                nickname TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                tier TEXT NOT NULL CHECK (tier IN ('free', 'gift', 'captain')),
+                guard_level INTEGER NOT NULL DEFAULT 0 CHECK (guard_level BETWEEN 0 AND 3),
+                raw_amount_milli INTEGER NOT NULL DEFAULT 0
+                    CHECK (typeof(raw_amount_milli) = 'integer' AND raw_amount_milli >= 0),
+                gift_priority_hit INTEGER NOT NULL DEFAULT 0 CHECK (gift_priority_hit IN (0, 1)),
+                location TEXT NOT NULL CHECK (location IN ('main', 'serving', 'hold')),
+                enqueued_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                served_at INTEGER,
+                hold_at INTEGER,
+                hold_seq INTEGER,
+                restored_at INTEGER,
+                restore_seq INTEGER,
+                manual_top_seq INTEGER,
+                CHECK (
+                    (location = 'hold' AND hold_at IS NOT NULL AND hold_seq IS NOT NULL)
+                    OR (location <> 'hold' AND hold_at IS NULL AND hold_seq IS NULL)
+                ),
+                CHECK ((restored_at IS NULL AND restore_seq IS NULL)
+                    OR (restored_at IS NOT NULL AND restore_seq IS NOT NULL)),
+                CHECK (location = 'main' OR
+                    (restored_at IS NULL AND restore_seq IS NULL AND manual_top_seq IS NULL)),
+                CHECK (restore_seq IS NULL OR manual_top_seq IS NULL)
+            )
+        """)
+        self.db.execute(f"INSERT INTO queue_entries ({cols}) SELECT {cols} FROM _queue_entries_old")
+        self.db.execute("DROP TABLE _queue_entries_old")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_single_serving "
+            "ON queue_entries(location) WHERE location = 'serving'"
+        )
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_queue_location ON queue_entries(location)")
+        self.db.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_qe_ins AFTER INSERT ON queue_entries
+            BEGIN
+                INSERT INTO uid_versions(uid, version) VALUES (NEW.uid, 1)
+                ON CONFLICT(uid) DO UPDATE SET version = version + 1;
+            END
+        """)
+        self.db.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_qe_del AFTER DELETE ON queue_entries
+            BEGIN
+                INSERT INTO uid_versions(uid, version) VALUES (OLD.uid, 1)
+                ON CONFLICT(uid) DO UPDATE SET version = version + 1;
+            END
+        """)
 
     def _state(self):
         return self.db.execute("SELECT * FROM app_state WHERE id=1").fetchone()
@@ -843,6 +915,7 @@ class QueueCore:
             bbm = st["blind_box_mode"] if action.get("blind_box_mode") is None else action["blind_box_mode"]
             if bbm not in ("cost", "output"):
                 raise QueueError("blind_box_mode 只能为 cost 或 output", 422)
+            afh = int(bool(st["allow_free_hold"] if action.get("allow_free_hold") is None else action["allow_free_hold"]))
             derived_req = "guard" if rg else ("medal_wearing" if rmw else ("medal" if rm else "all"))
             updates = {
                 "queue_requirement": derived_req,
@@ -859,6 +932,7 @@ class QueueCore:
                 "gift_name_enabled": gne,
                 "priority_gift_names": names_json,
                 "blind_box_mode": bbm,
+                "allow_free_hold": afh,
             }
             changed = any(st[k] != v for k, v in updates.items())
             if changed:
@@ -868,7 +942,8 @@ class QueueCore:
                         require_medal_wearing=?, require_medal_level=?, require_guard=?,
                         guard_priority_enabled=?, gift_priority_enabled=?, priority_order=?,
                         gift_amount_enabled=?, min_gift_price_milli=?,
-                        gift_name_enabled=?, priority_gift_names=?, blind_box_mode=?
+                        gift_name_enabled=?, priority_gift_names=?, blind_box_mode=?,
+                        allow_free_hold=?
                     WHERE id=1
                 """, tuple(updates.values()))
                 self._recompute_gift_tiers()
@@ -905,7 +980,7 @@ class QueueCore:
                 "gift" if (entry["gift_priority_hit"] or self._is_amount_priority_hit(st, amount) or keep_hold_gift)
                 else "free"
             )
-            if entry["location"] == "hold" and tier == "free":
+            if entry["location"] == "hold" and tier == "free" and not st["allow_free_hold"]:
                 raise QueueError("保留区用户必须保持舰长或达标付费身份")
             identity_changed = (gl != entry["guard_level"])
             if (tier == entry["tier"] and not identity_changed
@@ -941,7 +1016,10 @@ class QueueCore:
                 (seq, now, entry["id"]),
             )
         elif kind == "hold":
-            if entry["location"] not in ("main", "serving") or entry["tier"] == "free":
+            st = self._state()
+            if entry["location"] not in ("main", "serving"):
+                raise QueueError("只能将服务或等待中的用户移入保留区")
+            if not st["allow_free_hold"] and entry["tier"] == "free":
                 raise QueueError("只能将服务或等待中的付费用户移入保留区")
             self.db.execute("""
                 UPDATE queue_entries SET location='hold',served_at=NULL,hold_at=?,hold_seq=?,
@@ -971,7 +1049,7 @@ class QueueCore:
                 "require_medal_wearing", "require_medal_level", "require_guard",
                 "guard_priority_enabled", "gift_priority_enabled", "priority_order",
                 "gift_amount_enabled", "min_gift_price_milli",
-                "gift_name_enabled", "priority_gift_names", "blind_box_mode",
+                "gift_name_enabled", "priority_gift_names", "blind_box_mode", "allow_free_hold",
                 "announcement", "hold_title",
                 "overlay_font_size", "overlay_name_font_size", "overlay_badge_font_size",
                 "overlay_stats_font_size", "overlay_announcement_font_size", "overlay_ui_scale",
@@ -1202,6 +1280,7 @@ class QueueCore:
                 "gift_name_enabled": bool(state["gift_name_enabled"]),
                 "priority_gift_names": self._parse_gift_names(state["priority_gift_names"]),
                 "blind_box_mode": state["blind_box_mode"],
+                "allow_free_hold": bool(state["allow_free_hold"]),
             },
             "announcement": state["announcement"],
             "undo": {"available": bool(undo) and not undo_problem,

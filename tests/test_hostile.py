@@ -335,7 +335,8 @@ async def check_invariants():
         assert numbers == list(range(numbers[0], numbers[0] + len(numbers))), "等待区编号不连续"
 
         for row in snap["hold"]:
-            assert row["tier"] != "free", "保留区出现了未付费用户"
+            if not snap["rules"]["allow_free_hold"]:
+                assert row["tier"] != "free", "保留区出现了未付费用户"
             assert row["number"].startswith("保"), "保留区编号格式错误"
         for row in snap["main"]:
             if row["tier"] == "captain":

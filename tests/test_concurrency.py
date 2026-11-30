@@ -278,6 +278,7 @@ async def test_clear_separation_and_stale_revision(core):
 
 @pytest.mark.asyncio
 async def test_free_hold_rejected_and_deleted_cycle_starts_fresh(core):
+    await act(core, "rules", allow_free_hold=False)
     await core.handle_event(event(text="排队"))
     free = (await entries(core))["user"]
     with pytest.raises(QueueError):
@@ -772,6 +773,7 @@ async def test_set_payment_preserves_location_cycle_and_priority(core, location)
 
 @pytest.mark.asyncio
 async def test_hold_payment_cannot_become_free_and_failure_is_atomic(core):
+    await act(core, "rules", allow_free_hold=False)
     await core.handle_event(event(kind="gift", paid=True, amount_milli=5000))
     cycle = (await entries(core))["user"]["cycle_id"]
     await act(core, "hold", uid="user", cycle_id=cycle)
@@ -1640,7 +1642,7 @@ async def test_hold_title_rename_default_persist_overlay_and_undo(tmp_path):
     c = QueueCore(path, {})
     await c.open()
     try:
-        assert (await c.snapshot())["display"]["hold_title"] == "付费保留队列"
+        assert (await c.snapshot())["display"]["hold_title"] == "过号保留区"
         await act(c, "hold_title", hold_title="VIP 老板寄存区")
         snap = await c.snapshot()
         assert snap["display"]["hold_title"] == "VIP 老板寄存区"
@@ -1651,13 +1653,13 @@ async def test_hold_title_rename_default_persist_overlay_and_undo(tmp_path):
         await c.open()
         assert (await c.snapshot())["display"]["hold_title"] == "VIP 老板寄存区"
         await act(c, "undo")
-        assert (await c.snapshot())["display"]["hold_title"] == "付费保留队列"
+        assert (await c.snapshot())["display"]["hold_title"] == "过号保留区"
 
         # 留空恢复默认名称
         await act(c, "hold_title", hold_title="自定义区")
         assert (await c.snapshot())["display"]["hold_title"] == "自定义区"
         await act(c, "hold_title", hold_title="   ")
-        assert (await c.snapshot())["display"]["hold_title"] == "付费保留队列"
+        assert (await c.snapshot())["display"]["hold_title"] == "过号保留区"
     finally:
         await c.close()
 
@@ -2182,5 +2184,38 @@ async def test_live_rules_gift_threshold_change_recomputes_tier_and_stats(tmp_pa
         snap4 = await c.snapshot()
         assert snap4["main"][0]["tier"] == "gift"
         assert snap4["stats"]["gift"] == 1
+    finally:
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_allow_free_hold_toggle_and_default_title(tmp_path):
+    path = tmp_path / "free_hold.db"
+    c = QueueCore(path, {"min_gift_price": 5})
+    await c.open()
+    try:
+        snap0 = await c.snapshot()
+        assert snap0["display"]["hold_title"] == "过号保留区"
+        assert snap0["rules"]["allow_free_hold"] is True
+
+        # 默认允许普通粉丝移入过号保留区
+        await c.handle_event(event("f1", text="排队"))
+        c1 = (await entries(c))["f1"]["cycle_id"]
+        await act(c, "hold", uid="f1", cycle_id=c1)
+        assert (await entries(c))["f1"]["location"] == "hold"
+
+        # 关闭 allow_free_hold 后，禁止普通粉丝新移入，也禁止在保留区把付费降级为 free
+        await act(c, "rules", allow_free_hold=False)
+        assert (await c.snapshot())["rules"]["allow_free_hold"] is False
+        await c.handle_event(event("f2", text="排队"))
+        c2 = (await entries(c))["f2"]["cycle_id"]
+        with pytest.raises(QueueError, match="只能将服务或等待中的付费用户移入保留区"):
+            await act(c, "hold", uid="f2", cycle_id=c2)
+
+        # 撤销规则变更后恢复允许
+        await act(c, "undo")
+        assert (await c.snapshot())["rules"]["allow_free_hold"] is True
+        await act(c, "hold", uid="f2", cycle_id=c2)
+        assert (await entries(c))["f2"]["location"] == "hold"
     finally:
         await c.close()

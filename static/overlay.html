@@ -389,7 +389,7 @@
     <div v-if="ready && !s.serving && !s.main.length" class="panel empty">当前暂无排队</div>
 
     <section v-if="s.display.show_hold_queue_on_overlay && s.hold.length" class="panel hold">
-      <h2><span class="stats-star" aria-hidden="true">✦</span>{{ s.display.hold_title || '付费保留队列' }}（{{ s.hold.length }} 人）</h2>
+      <h2><span class="stats-star" aria-hidden="true">✦</span>{{ s.display.hold_title || '过号保留区' }}（{{ s.hold.length }} 人）</h2>
       <div class="queue-viewport" v-auto-scroll="{ visible_count: s.display.hold_visible_count ?? s.display.visible_count, scroll_speed: s.display.scroll_speed }"><div class="queue-track">
       <article v-for="entry in s.hold" :key="entry.cycle_id" class="row" :class="'tier-' + tierClass(entry.tier, entry.guard_level)">
         <div class="number">{{ entry.number }}</div>

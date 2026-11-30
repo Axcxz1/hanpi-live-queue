@@ -49,7 +49,7 @@ window.LiveQueue = (() => {
       serving: null, main: [], hold: [], stats: { captain: 0, gift: 0 },
       guard_stats: { governor: 0, admiral: 0, captain: 0 },
       display: { max_note_length: 15, main_limit: 12, min_gift_price: "5",
-        hold_title: "付费保留队列",
+        hold_title: "过号保留区",
         font_size: 23, visible_count: 12, hold_visible_count: 4, scroll_speed: 24,
         theme: "starlight", opacity: 90,
         show_hold_queue_on_overlay: true },

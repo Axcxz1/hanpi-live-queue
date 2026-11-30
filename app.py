@@ -55,6 +55,7 @@ class ActionBody(BaseModel):
     gift_name_enabled: bool | None = None
     priority_gift_names: list[str] | None = Field(default=None, max_length=50)
     blind_box_mode: Literal["cost", "output"] | None = None
+    allow_free_hold: bool | None = None
     cycle_id: int | None = Field(default=None, ge=1)
     expected_revision: int | None = Field(default=None, ge=0)
     expected_updated_at: int | None = Field(default=None, ge=0)
