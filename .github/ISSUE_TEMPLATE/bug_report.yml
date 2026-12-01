@@ -1,0 +1,44 @@
+name: 问题反馈 / Bug Report
+description: 反馈运行报错、B站接入异常或界面问题（提交前请务必确认未包含任何令牌或 Cookie）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **高危警告：严禁在此粘贴 `config.json` 文件内容，也不要截取/粘贴浏览器地址栏或 OBS URL 中的 `token=`！**
+        > 泄露 `admin_token` 或 `SESSDATA` 可能导致他人控制你的排队机或盗用你的 B 站账号。
+
+  - type: checkboxes
+    id: security_check
+    attributes:
+      label: 提交前安全确认（必选）
+      options:
+        - label: 我已确认本次反馈**没有包含 `config.json`、`admin_token`、`overlay_token`、`SESSDATA` 或身份码/密钥**
+          required: true
+
+  - type: dropdown
+    id: adapter_mode
+    attributes:
+      label: 当前使用的接入模式
+      options:
+        - B站官方开放平台 (bilibili)
+        - B站扫码直连 (bilibili_web)
+        - 离线体验模式 (mock)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 请描述发生了什么、弹幕或礼物情况、期望结果与实际结果...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志片段（可选，请用 UTF-8 编码打开 live-queue.log 后脱敏粘贴）
+      description: 切勿粘贴含 ?token= 的完整地址，也不需要粘贴 config.json。
+      render: text

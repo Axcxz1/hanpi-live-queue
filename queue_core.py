@@ -17,6 +17,8 @@ from adapters.base import (
 
 log = logging.getLogger(__name__)
 DEFAULT_HOLD_TITLE = "过号保留区"
+PRUNE_INTERVAL_MS = 6 * 3600 * 1000
+EVENT_RETENTION_MS = 7 * 86400 * 1000
 MANUAL_GUARD_DURATION_MS = {
     1: None,                  # 总督：永久维持
     2: 180 * 86400 * 1000,    # 提督：180 天
@@ -52,6 +54,7 @@ class QueueCore:
         self._lock_fd: int | None = None
         self.subscribers: set[asyncio.Queue] = set()
         self._undo_cache: tuple[str, dict] | None = None
+        self._last_prune_ms: int = 0
 
     def _acquire_process_lock(self) -> None:
         if self.database == ":memory:":
@@ -207,14 +210,7 @@ class QueueCore:
                         "ALTER TABLE pending_payments ADD COLUMN note_pending TEXT NOT NULL DEFAULT ''"
                     )
                 now, _ = self._tick()
-                self.db.execute(
-                    "DELETE FROM processed_events WHERE processed_at < ?",
-                    (now - 7 * 86400 * 1000,),
-                )
-                self.db.execute(
-                    "DELETE FROM manual_guards WHERE expires_at IS NOT NULL AND expires_at <= ?",
-                    (now,),
-                )
+                self._prune_expired(now)
                 if self._migrate_whitespace_uids():
                     self.db.execute("DELETE FROM undo_action WHERE id=1")
                     self._undo_cache = None
@@ -241,6 +237,18 @@ class QueueCore:
             self._release_process_lock()
             self._undo_cache = None
             self.subscribers.clear()
+
+    def _prune_expired(self, now_ms: int) -> None:
+        """清理超过 7 天的事件去重记录与已过期的大航海有效期记录。"""
+        self.db.execute(
+            "DELETE FROM processed_events WHERE processed_at < ?",
+            (now_ms - EVENT_RETENTION_MS,),
+        )
+        self.db.execute(
+            "DELETE FROM manual_guards WHERE expires_at IS NOT NULL AND expires_at <= ?",
+            (now_ms,),
+        )
+        self._last_prune_ms = now_ms
 
     def _migrate_queue_entries_hold_check(self):
         """升级旧库 queue_entries 表结构：移除 hold 行必须为付费身份的静态 CHECK，改由 allow_free_hold 控制。"""
@@ -1332,6 +1340,8 @@ class QueueCore:
                     now, _ = self._tick()
                     self.db.execute("INSERT INTO processed_events VALUES (?,?,?)",
                                     (source, event_id, now))
+                    if now - self._last_prune_ms >= PRUNE_INTERVAL_MS:
+                        self._prune_expired(now)
                 if changed:
                     self.db.execute("UPDATE app_state SET revision=revision+1 WHERE id=1")
                 snapshot = self._snapshot()

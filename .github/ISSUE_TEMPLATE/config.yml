@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 报告安全漏洞（私密通道，切勿发公开 Issue）
+    url: https://github.com/Axcxz1/hanpi-live-queue/security/advisories/new
+    about: 如发现安全漏洞或凭据泄露风险，请使用 GitHub Security Advisories 私密提交

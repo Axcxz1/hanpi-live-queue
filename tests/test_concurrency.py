@@ -2219,3 +2219,22 @@ async def test_allow_free_hold_toggle_and_default_title(tmp_path):
         assert (await entries(c))["f2"]["location"] == "hold"
     finally:
         await c.close()
+
+
+@pytest.mark.asyncio
+async def test_rolling_prune_cleans_old_processed_events_and_expired_guards(tmp_path):
+    path = tmp_path / "rolling_prune.db"
+    c = QueueCore(path, {})
+    await c.open()
+    try:
+        old_ms = 1_000_000
+        await sql(c, "INSERT INTO processed_events (source, event_id, processed_at) VALUES ('m', 'old_ev', ?)", (old_ms,))
+        await sql(c, "INSERT INTO manual_guards (uid, guard_level, expires_at, updated_at) VALUES ('u_exp', 3, ?, ?)", (old_ms, old_ms))
+        c._last_prune_ms = 0
+        await c.handle_event(event("u_new", text="排队"))
+        remaining_ev = [r[0] for r in await sql(c, "SELECT event_id FROM processed_events")]
+        remaining_mg = [r[0] for r in await sql(c, "SELECT uid FROM manual_guards")]
+        assert "old_ev" not in remaining_ev
+        assert "u_exp" not in remaining_mg
+    finally:
+        await c.close()

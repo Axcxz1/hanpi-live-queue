@@ -4,6 +4,13 @@
 
 > **Windows 绿色免安装便携版直接下载（推荐新手）**：前往 [GitHub Releases 最新版本](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载 `hanpi-live-queue-v1.0.0-win64.zip`（内置 Python 环境，解压后双击 `启动憨批排队机.vbs` 即可使用）。
 
+> [!CAUTION]
+> **高危防泄密提醒（提 Issue / 求助前必看）**：
+> - **切勿粘贴或上传 `config.json`**，也**不要截屏/粘贴管理页与 OBS 完整链接里的 `token=` 参数**！
+> - `config.json` 中保存了管理控制令牌与你扫码登录的 `SESSDATA`（**泄露 `SESSDATA` 等于他人可能盗用你的 B 站账号**）。
+> - 若不慎已将敏感内容贴入公开 Issue/评论区，请**立即修改 B 站密码并在账号安全中心下线所有登录设备**，同时重新生成随机 `admin_token` / `overlay_token`；GitHub 编辑记录可能存在历史缓存，**我们无法替你清除已公开粘贴过的历史凭据**。
+> - 如需排查报错，请用 **UTF-8 编码**打开或附上脱敏后的 `live-queue.log` 即可。
+
 ## 快速启动
 
 在项目目录执行：
