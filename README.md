@@ -135,8 +135,12 @@ V1 不处理退款或订单对账，也无法补回平台未投递的事件。
 - `sessdata`：强烈建议填写**非主播大号的备用小号**网页 Cookie `SESSDATA`（不填会被 B 站匿名打码导致 `uid=0` 无法识别观众）。Cookie 仅在内存中用于只读监听，绝不写入日志，请勿上传或截屏外传。
 - `buvid3`：可选，留空时启动自动从公开接口获取。
 - 如需支持 `protover=3`（Brotli）压缩数据包，可额外安装 `pip install brotli`；未安装时会自动协商 `protover=2`（zlib）。
+- 现已兼容新版 `SEND_GIFT_V2`（Protobuf `pb` 编码，含批量与盲盒）及旧版 `SEND_GIFT`。
 
-> **注意**：`bilibili_web` 使用**数字 UID**，而官方开放平台 `bilibili` 使用 **`open_id`**；两种模式切换时请使用不同的 `database_path`（避免旧库用户身份不互通）。长期正式开播仍推荐使用合规稳定的官方 `bilibili` 开放平台模式。
+> **稳定性强烈建议（推荐优先申请官方开放平台）**：
+> - `bilibili_web` 仅作免审快速体验备选，它依赖 B 站网页端 WebSocket 私有推送协议（B 站可能不定期调整字段或切换 Protobuf 版本）。
+> - 如果在扫码直连模式下遇到 **“弹幕能正常排队，但送电池/付费礼物突然不计数、不插队”** 等类似情况，通常是 **B 站网页端更新了礼物推送协议格式** 导致。建议前往 GitHub 仓库查看并更新到最新版本，长期正式开播则强烈建议优先前往 [B 站直播开放平台](https://open-live.bilibili.com/) 申请应用并使用 `bilibili` 官方模式，最稳定、无需小号 Cookie 且字段由平台正式维护。
+> - 另外，`bilibili_web` 使用**数字 UID**，官方开放平台 `bilibili` 使用 **`open_id`**；两种模式切换时请使用不同的 `database_path`（避免旧库用户身份不互通）。
 
 ## 操作与撤销
 
