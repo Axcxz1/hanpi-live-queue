@@ -350,3 +350,117 @@ def test_web_adapter_parses_blind_box_cost_output_and_names(web_adapter):
     assert ev.blind_gift_name == "心动盲盒"
     assert ev.amount_milli == 15000
     assert ev.blind_output_milli == 50000
+
+
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_field_int(fn: int, n: int) -> bytes:
+    return _pb_varint((fn << 3) | 0) + _pb_varint(n)
+
+
+def _pb_field_bytes(fn: int, data: bytes) -> bytes:
+    return _pb_varint((fn << 3) | 2) + _pb_varint(len(data)) + data
+
+
+def _pb_field_str(fn: int, text: str) -> bytes:
+    return _pb_field_bytes(fn, text.encode("utf-8"))
+
+
+def test_web_adapter_parses_send_gift_v2_protobuf_batch_and_blind_box(web_adapter):
+    import base64
+
+    # 1) 单条 1 电池礼物（100 金瓜子 = 0.1 元）
+    item_1 = b"".join([
+        _pb_field_int(1, 33988),
+        _pb_field_str(2, "人气票"),
+        _pb_field_int(3, 1),
+        _pb_field_int(5, 100),
+        _pb_field_int(7, 100),
+        _pb_field_str(8, "gold"),
+        _pb_field_str(9, "tid-v2-001"),
+        _pb_field_int(10, 1796090428),
+    ])
+    pb_1 = b"".join([
+        _pb_field_int(1, 556677),
+        _pb_field_str(2, "小电池水友"),
+        _pb_field_bytes(10, item_1),
+    ])
+    ev = web_adapter.normalize({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"dmscore": 10, "pb": base64.b64encode(pb_1).decode("ascii")},
+    })
+    assert ev is not None
+    assert ev.kind == "gift" and ev.paid is True
+    assert ev.uid == "556677" and ev.nickname == "小电池水友"
+    assert ev.amount_milli == 100 and ev.gift_name == "人气票"
+    assert ev.event_id == "tid-v2-001"
+
+    # 2) 银瓜子礼物应跳过
+    silver_item = b"".join([
+        _pb_field_int(1, 1), _pb_field_str(2, "辣条"),
+        _pb_field_int(3, 1), _pb_field_int(7, 100), _pb_field_str(8, "silver"),
+    ])
+    pb_silver = b"".join([_pb_field_int(1, 556677), _pb_field_str(2, "A"), _pb_field_bytes(10, silver_item)])
+    assert web_adapter.normalize_many({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"pb": base64.b64encode(pb_silver).decode("ascii")},
+    }) == []
+
+    # 3) 批量多结果盲盒 + sender_uinfo 覆盖 uid/uname/guard_level
+    sender_base = _pb_field_str(1, "盲盒大户")
+    sender_guard = _pb_field_int(1, 2)
+    sender_uinfo = b"".join([
+        _pb_field_int(1, 889900),
+        _pb_field_bytes(2, sender_base),
+        _pb_field_bytes(6, sender_guard),
+    ])
+    blind_msg = b"".join([
+        _pb_field_int(1, 42),
+        _pb_field_str(3, "心动盲盒"),
+        _pb_field_int(6, 15000),
+        _pb_field_int(7, 50000),
+    ])
+    bb_item_a = b"".join([
+        _pb_field_int(1, 101), _pb_field_str(2, "棉花糖"),
+        _pb_field_int(3, 1), _pb_field_int(7, 50000),
+        _pb_field_str(8, "gold"), _pb_field_str(9, "tid-bb-a"),
+        _pb_field_int(36, 50000),
+    ])
+    bb_item_b = b"".join([
+        _pb_field_int(1, 102), _pb_field_str(2, "小星星"),
+        _pb_field_int(3, 1), _pb_field_int(7, 5000),
+        _pb_field_str(8, "gold"), _pb_field_str(9, "tid-bb-b"),
+        _pb_field_int(36, 5000),
+    ])
+    pb_bb = b"".join([
+        _pb_field_int(1, 1), _pb_field_str(2, "旧名"),
+        _pb_field_bytes(9, blind_msg),
+        _pb_field_bytes(10, bb_item_a),
+        _pb_field_bytes(10, bb_item_b),
+        _pb_field_bytes(15, sender_uinfo),
+    ])
+    events = web_adapter.normalize_many({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"pb": base64.b64encode(pb_bb).decode("ascii")},
+    })
+    assert len(events) == 2
+    assert events[0].uid == "889900" and events[0].nickname == "盲盒大户" and events[0].guard_level == 2
+    assert events[0].blind_gift_name == "心动盲盒"
+    assert events[0].amount_milli == 15000 and events[0].blind_output_milli == 50000
+    assert events[1].amount_milli == 15000 and events[1].blind_output_milli == 5000
+
+    # 4) 畸形 base64 / 截断 protobuf 必须拒绝
+    with pytest.raises(ValueError, match="base64"):
+        web_adapter.normalize_many({"cmd": "SEND_GIFT_V2", "data": {"pb": "not-valid-b64!!!"}})
+    with pytest.raises(ValueError, match="Protobuf"):
+        web_adapter.normalize_many({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(b"\x52\x10abc").decode()}})

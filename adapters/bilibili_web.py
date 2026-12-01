@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -40,6 +42,76 @@ def _has_brotli() -> bool:
             return True
         except ImportError:
             return False
+
+
+def _pb_read_varint(buf: bytes, pos: int) -> tuple[int, int]:
+    """从 Protobuf 字节流读取一个无符号 varint。"""
+    value = 0
+    shift = 0
+    limit = len(buf)
+    while pos < limit:
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return value, pos
+        shift += 7
+        if shift > 63:
+            raise ValueError("Protobuf varint 溢出")
+    raise ValueError("Protobuf varint 数据被截断")
+
+
+def _pb_decode(buf: bytes) -> dict[int, list]:
+    """将单层 Protobuf 消息解析为 {field_number: [raw_values...]}。"""
+    fields: dict[int, list] = {}
+    pos = 0
+    limit = len(buf)
+    while pos < limit:
+        tag, pos = _pb_read_varint(buf, pos)
+        field_num = tag >> 3
+        wire_type = tag & 0x07
+        if field_num <= 0:
+            raise ValueError("Protobuf 字段编号无效")
+        if wire_type == 0:
+            val, pos = _pb_read_varint(buf, pos)
+        elif wire_type == 1:
+            if pos + 8 > limit:
+                raise ValueError("Protobuf 64-bit 字段被截断")
+            val = buf[pos:pos + 8]
+            pos += 8
+        elif wire_type == 2:
+            length, pos = _pb_read_varint(buf, pos)
+            if pos + length > limit:
+                raise ValueError("Protobuf 长度字段超出边界")
+            val = buf[pos:pos + length]
+            pos += length
+        elif wire_type == 5:
+            if pos + 4 > limit:
+                raise ValueError("Protobuf 32-bit 字段被截断")
+            val = buf[pos:pos + 4]
+            pos += 4
+        else:
+            raise ValueError(f"不支持的 Protobuf wire type: {wire_type}")
+        fields.setdefault(field_num, []).append(val)
+    return fields
+
+
+def _pb_int(fields: dict[int, list], field_num: int, default: int | None = 0) -> int | None:
+    for val in fields.get(field_num, ()):
+        if isinstance(val, int):
+            return val
+    return default
+
+
+def _pb_str(fields: dict[int, list], field_num: int, default: str = "") -> str:
+    for val in fields.get(field_num, ()):
+        if isinstance(val, bytes):
+            return val.decode("utf-8", errors="replace")
+    return default
+
+
+def _pb_msgs(fields: dict[int, list], field_num: int) -> list[dict[int, list]]:
+    return [_pb_decode(val) for val in fields.get(field_num, ()) if isinstance(val, bytes)]
 
 
 def wbi_mixin_key(img_url: str, sub_url: str) -> str:
@@ -348,7 +420,51 @@ class BilibiliWebAdapter(BaseAdapter):
 
         return medal_level, medal_wearing, guard_level, event_id
 
+    def _build_gift_event(
+        self,
+        *,
+        source_cmd: str,
+        room_tag: str,
+        uid_int: int,
+        uname: str,
+        guard_level: int,
+        amount: int,
+        count: int,
+        gift_name: str,
+        orig_name: str = "",
+        orig_price: int | None = None,
+        tip_price: int | None = None,
+        event_id: str,
+    ) -> Event:
+        """统一构造普通与 V2 礼物事件（含盲盒原价/爆率价口径）。"""
+        blind_gift_name = orig_name.strip()[:128] if isinstance(orig_name, str) and orig_name.strip() else ""
+        blind_output_milli = None
+        if count > 0 and (blind_gift_name or (type(orig_price) is int and orig_price > 0) or (type(tip_price) is int and tip_price > 0)):
+            if type(tip_price) is int and tip_price > 0:
+                blind_output_milli = tip_price * count
+            elif type(orig_price) is int and orig_price > 0:
+                blind_output_milli = amount
+            if type(orig_price) is int and orig_price > 0:
+                amount = orig_price * count
+        return Event(
+            kind="gift",
+            source=f"bilibili_web:{room_tag}:{source_cmd}",
+            event_id=event_id,
+            uid=str(uid_int),
+            nickname=uname or str(uid_int),
+            paid=True,
+            amount_milli=amount,
+            guard_level=guard_level,
+            gift_name=gift_name.strip()[:128] if isinstance(gift_name, str) else "",
+            blind_gift_name=blind_gift_name,
+            blind_output_milli=blind_output_milli,
+        )
+
     def normalize(self, message: dict) -> Event | None:
+        events = self.normalize_many(message)
+        return events[0] if events else None
+
+    def normalize_many(self, message: dict) -> list[Event]:
         if not isinstance(message, dict):
             raise ValueError("网页平台事件必须是 JSON 对象")
         cmd = message.get("cmd", "")
@@ -365,20 +481,20 @@ class BilibiliWebAdapter(BaseAdapter):
             if not isinstance(text, str):
                 raise ValueError("DANMU_MSG 弹幕内容必须是字符串")
             if parse_queue_command(text) is None and not parse_cancel_command(text):
-                return None
+                return []
             user_arr = info[2] if isinstance(info[2], list) else []
             uid = user_arr[0] if len(user_arr) > 0 else None
             uname = user_arr[1] if len(user_arr) > 1 and isinstance(user_arr[1], str) else ""
             if type(uid) is int and uid == 0:
                 self._record_anonymous_queue()
-                return None
+                return []
             uid_int = self._positive_uid(uid)
             medal_level, medal_wearing, guard_level, event_id = self._extract_danmu_meta(info)
             if not event_id:
                 ts = info[0][4] if isinstance(info[0], list) and len(info[0]) > 4 else 0
                 ct = info[9].get("ct", "") if len(info) > 9 and isinstance(info[9], dict) else ""
                 event_id = self._stable_id(room_tag, "DM", uid_int, ts, ct, text)
-            return Event(
+            return [Event(
                 kind="danmaku",
                 source=f"bilibili_web:{room_tag}:DANMU_MSG",
                 event_id=event_id,
@@ -388,41 +504,27 @@ class BilibiliWebAdapter(BaseAdapter):
                 guard_level=guard_level,
                 fans_medal_level=medal_level,
                 fans_medal_wearing=medal_wearing,
-            )
+            )]
 
         if base_cmd == "SEND_GIFT":
             data = message.get("data")
             if not isinstance(data, dict):
                 raise ValueError("SEND_GIFT data 必须是对象")
             if data.get("coin_type") != "gold":
-                return None
+                return []
             uid_int = self._positive_uid(data.get("uid"))
             uname = data.get("uname") if isinstance(data.get("uname"), str) else ""
+            count = self._integer(data.get("num", 1), "num")
             if "total_coin" in data and data["total_coin"] is not None:
                 amount = self._integer(data["total_coin"], "total_coin")
             else:
                 unit = self._integer(data["price"], "price")
-                count = self._integer(data["num"], "num")
                 amount = unit * count
-            raw_gname = data.get("giftName", "")
-            gift_name = raw_gname.strip()[:128] if isinstance(raw_gname, str) else ""
+            gift_name = data.get("giftName", "") if isinstance(data.get("giftName"), str) else ""
             blind = data.get("blind_gift") if isinstance(data.get("blind_gift"), dict) else None
-            blind_gift_name = ""
-            blind_output_milli = None
-            if blind:
-                orig_name = blind.get("original_gift_name")
-                if isinstance(orig_name, str):
-                    blind_gift_name = orig_name.strip()[:128]
-                orig_price = blind.get("original_gift_price")
-                tip_price = blind.get("gift_tip_price")
-                num_val = data.get("num", 1)
-                if type(num_val) is int and num_val > 0:
-                    if type(tip_price) is int and tip_price > 0:
-                        blind_output_milli = tip_price * num_val
-                    elif type(orig_price) is int and orig_price > 0:
-                        blind_output_milli = amount
-                    if type(orig_price) is int and orig_price > 0:
-                        amount = orig_price * num_val
+            orig_name = blind.get("original_gift_name", "") if blind else ""
+            orig_price = blind.get("original_gift_price") if blind else None
+            tip_price = blind.get("gift_tip_price") if blind else None
             gl = data.get("guard_level", 0)
             guard_level = gl if type(gl) is int and 0 <= gl <= 3 else 0
             tid = str(data.get("tid") or "").strip()
@@ -431,19 +533,93 @@ class BilibiliWebAdapter(BaseAdapter):
                 data.get("giftId", 0), amount,
                 data.get("rnd", ""), data.get("batch_combo_id", ""),
             )
-            return Event(
-                kind="gift",
-                source=f"bilibili_web:{room_tag}:SEND_GIFT",
-                event_id=event_id,
-                uid=str(uid_int),
-                nickname=uname or str(uid_int),
-                paid=True,
-                amount_milli=amount,
+            return [self._build_gift_event(
+                source_cmd="SEND_GIFT",
+                room_tag=room_tag,
+                uid_int=uid_int,
+                uname=uname,
                 guard_level=guard_level,
+                amount=amount,
+                count=count,
                 gift_name=gift_name,
-                blind_gift_name=blind_gift_name,
-                blind_output_milli=blind_output_milli,
-            )
+                orig_name=orig_name if isinstance(orig_name, str) else "",
+                orig_price=orig_price if type(orig_price) is int else None,
+                tip_price=tip_price if type(tip_price) is int else None,
+                event_id=event_id,
+            )]
+
+        if base_cmd == "SEND_GIFT_V2":
+            data = message.get("data")
+            if not isinstance(data, dict) or not isinstance(data.get("pb"), str) or not data["pb"]:
+                raise ValueError("SEND_GIFT_V2 缺少 pb 数据")
+            try:
+                raw_pb = base64.b64decode(data["pb"], validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("SEND_GIFT_V2 pb base64 无效") from exc
+            root = _pb_decode(raw_pb)
+            items = _pb_msgs(root, 10)
+            if not items:
+                return []
+            uid_raw = _pb_int(root, 1, 0)
+            uname = _pb_str(root, 2)
+            gl_raw = _pb_int(root, 5, 0)
+            guard_level = gl_raw if isinstance(gl_raw, int) and 1 <= gl_raw <= 3 else 0
+            senders = _pb_msgs(root, 15)
+            if senders:
+                sender = senders[0]
+                s_uid = _pb_int(sender, 1, 0)
+                if s_uid:
+                    uid_raw = s_uid
+                bases = _pb_msgs(sender, 2)
+                if bases:
+                    s_name = _pb_str(bases[0], 1)
+                    if s_name:
+                        uname = s_name
+                if guard_level == 0:
+                    guards = _pb_msgs(sender, 6)
+                    if guards:
+                        s_gl = _pb_int(guards[0], 1, 0)
+                        if isinstance(s_gl, int) and 1 <= s_gl <= 3:
+                            guard_level = s_gl
+            uid_int = self._positive_uid(uid_raw)
+            blinds = _pb_msgs(root, 9)
+            bg = blinds[0] if blinds else None
+            has_bg = bool(bg and (_pb_int(bg, 1, 0) or _pb_int(bg, 2, 0) or _pb_str(bg, 3)))
+            orig_name = _pb_str(bg, 3) if has_bg else ""
+            orig_price = _pb_int(bg, 6, 0) if has_bg else None
+            bg_tip_price = _pb_int(bg, 7, 0) if has_bg else 0
+
+            events: list[Event] = []
+            for idx, item in enumerate(items):
+                if _pb_str(item, 8) != "gold":
+                    continue
+                count = _pb_int(item, 3, 1) or 1
+                total_coin = _pb_int(item, 7, None)
+                if total_coin is None:
+                    amount = (_pb_int(item, 5, 0) or 0) * count
+                else:
+                    amount = total_coin
+                tip_price = (_pb_int(item, 36, 0) or bg_tip_price) if has_bg else None
+                tid = _pb_str(item, 9).strip()
+                event_id = tid or self._stable_id(
+                    room_tag, "GIFT_V2", uid_int, _pb_int(item, 10, 0),
+                    _pb_int(item, 1, 0), amount, _pb_str(item, 12), idx,
+                )
+                events.append(self._build_gift_event(
+                    source_cmd="SEND_GIFT_V2",
+                    room_tag=room_tag,
+                    uid_int=uid_int,
+                    uname=uname,
+                    guard_level=guard_level,
+                    amount=amount,
+                    count=count,
+                    gift_name=_pb_str(item, 2),
+                    orig_name=orig_name,
+                    orig_price=orig_price if (orig_price and orig_price > 0) else None,
+                    tip_price=tip_price if (tip_price and tip_price > 0) else None,
+                    event_id=event_id,
+                ))
+            return events
 
         if base_cmd == "GUARD_BUY":
             data = message.get("data")
@@ -462,7 +638,7 @@ class BilibiliWebAdapter(BaseAdapter):
             event_id = tid or self._stable_id(
                 room_tag, "GUARD", uid_int, guard_level, data.get("start_time", 0), price, num
             )
-            return Event(
+            return [Event(
                 kind="guard",
                 source=f"bilibili_web:{room_tag}:GUARD_BUY",
                 event_id=event_id,
@@ -471,7 +647,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 paid=True,
                 amount_milli=price * num,
                 guard_level=guard_level,
-            )
+            )]
 
         if base_cmd == "SUPER_CHAT_MESSAGE":
             data = message.get("data")
@@ -502,7 +678,7 @@ class BilibiliWebAdapter(BaseAdapter):
             event_id = sc_id or self._stable_id(
                 room_tag, "SC", uid_int, data.get("ts", 0), price_yuan, sc_text
             )
-            return Event(
+            return [Event(
                 kind="super_chat",
                 source=f"bilibili_web:{room_tag}:SUPER_CHAT_MESSAGE",
                 event_id=event_id,
@@ -514,9 +690,9 @@ class BilibiliWebAdapter(BaseAdapter):
                 guard_level=guard_level,
                 fans_medal_level=medal_level,
                 fans_medal_wearing=medal_wearing,
-            )
+            )]
 
-        return None
+        return []
 
     async def _fetch_session_info(self, client: httpx.AsyncClient) -> tuple[str, list[str]]:
         headers = self._headers()
@@ -620,7 +796,7 @@ class BilibiliWebAdapter(BaseAdapter):
                     payload = None
                     try:
                         payload = json.loads(body)
-                        event = self.normalize(payload)
+                        events = self.normalize_many(payload)
                     except (KeyError, TypeError, ValueError) as exc:
                         consecutive_bad += 1
                         cmd = (
@@ -638,7 +814,7 @@ class BilibiliWebAdapter(BaseAdapter):
                                         consecutive_bad)
                         continue
                     consecutive_bad = 0
-                    if event is not None:
+                    for event in events:
                         try:
                             await self.sink(event)
                         except Exception as exc:
