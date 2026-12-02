@@ -2238,3 +2238,51 @@ async def test_rolling_prune_cleans_old_processed_events_and_expired_guards(tmp_
         assert "u_exp" not in remaining_mg
     finally:
         await c.close()
+
+
+@pytest.mark.asyncio
+async def test_mismatched_adapter_uid_counts_and_selective_cleanup(tmp_path):
+    path = tmp_path / "uid_cleanup.db"
+    c = QueueCore(path, {"min_gift_price": 5})
+    await c.open()
+    try:
+        open_hex = "a" * 32
+        open_hex_pend = "b" * 32
+        # 1) 数字 UID 占着服务位，另有 open_id 在等待区、自定义测试 UID 在保留区
+        await c.handle_event(event("95723639", text="排队"))
+        await act(c, "next")
+        await c.handle_event(event(open_hex, text="排队"))
+        await act(c, "add", uid="custom_vip_1", nickname="测试水友", note="", amount="0")
+        # 再写入两条 pending（一个数字 UID、一个 open_id）
+        await c.handle_event(event("701083325", "gift", paid=True, amount_milli=100))
+        await c.handle_event(event(open_hex_pend, "gift", paid=True, amount_milli=200))
+
+        counts = await c.adapter_uid_counts()
+        assert counts == {
+            "entries_numeric": 1,
+            "entries_open_id": 1,
+            "pending_numeric": 1,
+            "pending_open_id": 1,
+        }
+
+        # 2) 切往开放平台时清理数字 UID：清掉 95723639 和 701083325，保留 open_id 与 custom_vip_1，且自动推进下一位
+        removed = await c.clear_mismatched_adapter_uids("bilibili")
+        assert removed == 2
+        snap = await c.snapshot()
+        assert snap["serving"] is not None and snap["serving"]["uid"] == open_hex
+        assert [r["uid"] for r in snap["main"]] == ["custom_vip_1"]
+        assert snap["undo"]["available"] is False
+        assert await c.adapter_uid_counts() == {
+            "entries_numeric": 0,
+            "entries_open_id": 1,
+            "pending_numeric": 0,
+            "pending_open_id": 1,
+        }
+
+        # 3) 切往扫码直连时清理 open_id：custom_vip_1 依然保留
+        removed2 = await c.clear_mismatched_adapter_uids("bilibili_web")
+        assert removed2 == 2
+        snap2 = await c.snapshot()
+        assert snap2["serving"] is not None and snap2["serving"]["uid"] == "custom_vip_1"
+    finally:
+        await c.close()

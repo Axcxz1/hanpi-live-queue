@@ -129,6 +129,7 @@ class SetupBody(BaseModel):
     sessdata: str = Field(default="", max_length=1024)
     buvid3: str = Field(default="", max_length=256)
     qr_id: str = Field(default="", max_length=128)
+    clear_legacy_uids: bool = False
 
 
 def _build_adapter(core: QueueCore, mock: MockAdapter, config: dict):
@@ -141,12 +142,16 @@ def _build_adapter(core: QueueCore, mock: MockAdapter, config: dict):
     return mock
 
 
-def _sanitized_setup(config: dict) -> dict:
+def _sanitized_setup(config: dict, uid_counts: dict | None = None) -> dict:
     bili = config.get("bilibili") or {}
     web = config.get("bilibili_web") or {}
     return {
         "needs_setup": bool(config.get("_needs_setup", False)),
         "adapter": config.get("adapter", "mock"),
+        "uid_counts": uid_counts or {
+            "entries_numeric": 0, "entries_open_id": 0,
+            "pending_numeric": 0, "pending_open_id": 0,
+        },
         "bilibili": {
             "app_id": str(bili.get("app_id", "") or ""),
             "has_access_key_id": bool(str(bili.get("access_key_id", "") or "").strip()),
@@ -488,7 +493,8 @@ async def simulate(body: SimulateBody, request: Request):
 
 @app.get("/api/admin/setup", dependencies=[Depends(require_admin)])
 async def get_setup(request: Request):
-    return _sanitized_setup(request.app.state.config)
+    counts = await request.app.state.core.adapter_uid_counts()
+    return _sanitized_setup(request.app.state.config, counts)
 
 
 @app.post("/api/admin/bilibili-web/qr-start", dependencies=[Depends(require_admin)])
@@ -614,8 +620,11 @@ async def save_setup(body: SetupBody, request: Request):
             except Exception as exc:
                 log.warning("停止旧适配器任务时出现异常（%s），继续启动新适配器", type(exc).__name__)
         target_app.state.config = candidate
+        if body.clear_legacy_uids:
+            await target_app.state.core.clear_mismatched_adapter_uids(body.adapter)
         target_app.state.adapter_task = _start_adapter_task(new_adapter)
-        return _sanitized_setup(candidate)
+        counts = await target_app.state.core.adapter_uid_counts()
+        return _sanitized_setup(candidate, counts)
 
 
 def _start_adapter_task(adapter) -> asyncio.Task:

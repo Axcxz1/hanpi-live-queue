@@ -1426,3 +1426,84 @@ class QueueCore:
             if queue.full():
                 queue.get_nowait()
             queue.put_nowait(snapshot)
+
+    @staticmethod
+    def _uid_kind(uid: str) -> str:
+        """区分扫码直连数字 UID、开放平台 32 位十六进制 open_id 及其他自定义 UID。"""
+        text = (uid or "").strip()
+        if text.isdigit():
+            return "numeric"
+        if len(text) == 32 and all(ch in "0123456789abcdefABCDEF" for ch in text):
+            return "open_id"
+        return "other"
+
+    def _collect_uid_counts(self) -> dict[str, int]:
+        counts = {
+            "entries_numeric": 0,
+            "entries_open_id": 0,
+            "pending_numeric": 0,
+            "pending_open_id": 0,
+        }
+        for table, prefix in (("queue_entries", "entries"), ("pending_payments", "pending")):
+            for row in self.db.execute(f"SELECT uid FROM {table}"):
+                kind = self._uid_kind(row["uid"])
+                if kind in ("numeric", "open_id"):
+                    counts[f"{prefix}_{kind}"] += 1
+        return counts
+
+    async def adapter_uid_counts(self) -> dict[str, int]:
+        async with self._lock:
+            self.db.execute("BEGIN")
+            try:
+                counts = self._collect_uid_counts()
+                self.db.execute("COMMIT")
+                return counts
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
+    async def clear_mismatched_adapter_uids(self, target_adapter: str) -> int:
+        """清理与目标接入模式 UID 体系不兼容的遗留排队及礼物缓冲记录。"""
+        mismatch_kind = (
+            "numeric" if target_adapter == "bilibili"
+            else ("open_id" if target_adapter == "bilibili_web" else "")
+        )
+        if not mismatch_kind:
+            return 0
+        async with self._lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                removed = 0
+                serving_removed = False
+                for table in ("queue_entries", "pending_payments"):
+                    extra = ", location" if table == "queue_entries" else ""
+                    rows = self.db.execute(f"SELECT uid{extra} FROM {table}").fetchall()
+                    uids = [r["uid"] for r in rows if self._uid_kind(r["uid"]) == mismatch_kind]
+                    if table == "queue_entries":
+                        serving_removed = any(
+                            r["location"] == "serving" and self._uid_kind(r["uid"]) == mismatch_kind
+                            for r in rows
+                        )
+                    for start in range(0, len(uids), 500):
+                        batch = uids[start:start + 500]
+                        placeholders = ",".join("?" for _ in batch)
+                        removed += self.db.execute(
+                            f"DELETE FROM {table} WHERE uid IN ({placeholders})", batch
+                        ).rowcount
+                if serving_removed:
+                    self._promote()
+                snapshot = None
+                if removed:
+                    self.db.execute("DELETE FROM undo_action WHERE id=1")
+                    self._undo_cache = None
+                    self.db.execute("UPDATE app_state SET revision=revision+1 WHERE id=1")
+                    snapshot = self._snapshot()
+                self.db.execute("COMMIT")
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+            if snapshot is not None:
+                self._publish(snapshot)
+            return removed
