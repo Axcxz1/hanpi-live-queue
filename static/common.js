@@ -85,9 +85,14 @@ window.LiveQueue = (() => {
       try {
         const data = await request("/api/snapshot");
         if (stopped || (httpFallback ? sequence !== refreshSequence : epoch !== generation)) return;
+        const validShape = Boolean(data && Number.isInteger(data.revision) && data.instance_id);
+        if (!validShape) {
+          if (httpFallback) throw new Error("未取得有效的最新快照，正在重新获取");
+          return;
+        }
         const current = apply(data);
+        if (!current) return;
         if (httpFallback) {
-          if (!current) throw new Error("未取得有效的最新快照，正在重新获取");
           httpAvailable.value = true;
           clearTimeout(httpFreshTimer);
           httpFreshTimer = setTimeout(() => {

@@ -853,6 +853,15 @@ class QueueCore:
         else:
             raise QueueError("未知管理操作", 422)
 
+    @staticmethod
+    def _parse_pos(text: str) -> int | None:
+        if not text.isdecimal():
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+
     def _resolve_mod_target(self, op: str, arg: str):
         rows = self.db.execute("SELECT * FROM queue_entries").fetchall()
         serving = next((r for r in rows if r["location"] == "serving"), None)
@@ -865,8 +874,8 @@ class QueueCore:
         if op == "hold":
             if not target_str:
                 return serving, ("" if serving is not None else "当前服务位为空")
-            if target_str.isdigit():
-                pos = int(target_str)
+            pos = self._parse_pos(target_str)
+            if pos is not None:
                 if pos == 1 and serving is not None:
                     return serving, ""
                 idx = pos - (2 if serving is not None else 1)
@@ -877,28 +886,33 @@ class QueueCore:
             if not target_str:
                 return None, "请指定保留区编号或完整昵称"
             num_text = target_str[1:] if target_str.startswith("保") else target_str
-            if num_text.isdigit():
-                idx = int(num_text) - 1
+            num = self._parse_pos(num_text)
+            if num is not None:
+                idx = num - 1
                 row = hold_rows[idx] if 0 <= idx < len(hold_rows) else None
                 return row, ("" if row is not None else "保留区未找到该编号对应的用户")
             pool = hold_rows
         elif op == "top":
             if not target_str:
                 return None, "请指定等待区编号或完整昵称"
-            if target_str.isdigit():
-                idx = int(target_str) - (2 if serving is not None else 1)
+            pos = self._parse_pos(target_str)
+            if pos is not None:
+                idx = pos - (2 if serving is not None else 1)
                 row = main_rows[idx] if 0 <= idx < len(main_rows) else None
                 return row, ("" if row is not None else "未找到该编号对应的等待用户")
             pool = main_rows
         elif op == "delete":
             if not target_str:
                 return None, "请指定编号或完整昵称"
-            if target_str.startswith("保") and target_str[1:].isdigit():
-                idx = int(target_str[1:]) - 1
-                row = hold_rows[idx] if 0 <= idx < len(hold_rows) else None
-                return row, ("" if row is not None else "保留区未找到该编号对应的用户")
-            if target_str.isdigit():
-                idx = int(target_str) - (2 if serving is not None else 1)
+            if target_str.startswith("保"):
+                hold_num = self._parse_pos(target_str[1:])
+                if hold_num is not None:
+                    idx = hold_num - 1
+                    row = hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+                    return row, ("" if row is not None else "保留区未找到该编号对应的用户")
+            pos = self._parse_pos(target_str)
+            if pos is not None:
+                idx = pos - (2 if serving is not None else 1)
                 row = main_rows[idx] if 0 <= idx < len(main_rows) else None
                 return row, ("" if row is not None else "未找到该编号对应的用户")
             pool = main_rows + hold_rows
@@ -1632,7 +1646,7 @@ class QueueCore:
     def _uid_kind(uid: str) -> str:
         """区分扫码直连数字 UID、开放平台 32 位十六进制 open_id 及其他自定义 UID。"""
         text = (uid or "").strip()
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             return "numeric"
         if len(text) == 32 and all(ch in "0123456789abcdefABCDEF" for ch in text):
             return "open_id"

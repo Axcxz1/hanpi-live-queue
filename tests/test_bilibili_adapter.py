@@ -519,6 +519,10 @@ async def test_open_live_ws_passes_proxy_none_and_reports_status(monkeypatch):
         ready_seen.set()
         raise asyncio.CancelledError
 
+    async def hang_heartbeat(ws, ready):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(adapter, "_ws_heartbeat", hang_heartbeat)
     monkeypatch.setattr(bilibili.websockets, "connect", connect)
     monkeypatch.setattr(bilibili.asyncio, "sleep", stop_sleep)
     with pytest.raises(asyncio.CancelledError):

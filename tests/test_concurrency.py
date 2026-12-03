@@ -2442,6 +2442,22 @@ async def test_mod_command_undo_and_failure_feedback_transaction(tmp_path):
         assert res_missing["snapshot"]["last_mod_action"]["ok"] is False
         assert "未找到" in res_missing["snapshot"]["last_mod_action"]["text"]
 
+        # Unicode 非十进制数字昵称（如 ² / ①）不得按编号 int() 抛异常，应按昵称查找并能正常踢出或给出未找到反馈
+        await core.action({"request_id": "req-add-sup2", "action": "add", "uid": "u_sup2", "nickname": "²", "note": ""})
+        res_sup2 = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-del-sup2",
+            uid="mod1", nickname="房管1", text="踢出 ²", is_moderator=True,
+        ))
+        assert res_sup2["snapshot"]["last_mod_action"]["ok"] is True
+        assert all(x["uid"] != "u_sup2" for x in res_sup2["snapshot"]["main"])
+
+        res_circle1 = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-del-circle1",
+            uid="mod1", nickname="房管1", text="踢出 ①", is_moderator=True,
+        ))
+        assert res_circle1["snapshot"]["last_mod_action"]["ok"] is False
+        assert "未找到" in res_circle1["snapshot"]["last_mod_action"]["text"]
+
         # 5) 暂停期间收到礼物缓冲，房管「恢复排队」触发 _drain_pending() 后仍可安全撤销
         await core.action({"request_id": "req-pause-1", "action": "accepting", "accepting": False})
         await core.handle_event(Event(
