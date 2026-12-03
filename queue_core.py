@@ -57,6 +57,13 @@ class QueueCore:
         self._undo_cache: tuple[str, dict] | None = None
         self._last_prune_ms: int = 0
         self._last_mod_action: dict | None = None
+        self._live_seq: int = 0
+        self._adapter_status: dict = {
+            "state": "connecting",
+            "label": "连接初始化中",
+            "detail": "",
+            "updated_at": 0,
+        }
 
     def _acquire_process_lock(self) -> None:
         if self.database == ":memory:":
@@ -857,74 +864,103 @@ class QueueCore:
         target_str = arg.strip()
         if op == "hold":
             if not target_str:
-                return serving
+                return serving, ("" if serving is not None else "当前服务位为空")
             if target_str.isdigit():
                 pos = int(target_str)
                 if pos == 1 and serving is not None:
-                    return serving
+                    return serving, ""
                 idx = pos - (2 if serving is not None else 1)
-                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+                row = main_rows[idx] if 0 <= idx < len(main_rows) else None
+                return row, ("" if row is not None else "未找到该编号对应的用户")
             pool = ([serving] if serving else []) + main_rows
         elif op == "restore":
+            if not target_str:
+                return None, "请指定保留区编号或完整昵称"
             num_text = target_str[1:] if target_str.startswith("保") else target_str
             if num_text.isdigit():
                 idx = int(num_text) - 1
-                return hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+                row = hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+                return row, ("" if row is not None else "保留区未找到该编号对应的用户")
             pool = hold_rows
         elif op == "top":
+            if not target_str:
+                return None, "请指定等待区编号或完整昵称"
             if target_str.isdigit():
                 idx = int(target_str) - (2 if serving is not None else 1)
-                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+                row = main_rows[idx] if 0 <= idx < len(main_rows) else None
+                return row, ("" if row is not None else "未找到该编号对应的等待用户")
             pool = main_rows
         elif op == "delete":
+            if not target_str:
+                return None, "请指定编号或完整昵称"
             if target_str.startswith("保") and target_str[1:].isdigit():
                 idx = int(target_str[1:]) - 1
-                return hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+                row = hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+                return row, ("" if row is not None else "保留区未找到该编号对应的用户")
             if target_str.isdigit():
                 idx = int(target_str) - (2 if serving is not None else 1)
-                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+                row = main_rows[idx] if 0 <= idx < len(main_rows) else None
+                return row, ("" if row is not None else "未找到该编号对应的用户")
             pool = main_rows + hold_rows
         else:
-            return None
+            return None, "不支持的弹幕管理指令"
         key = target_str.lower()
         exact = [r for r in pool if (r["nickname"] or "").strip().lower() == key]
-        return exact[0] if len(exact) == 1 else None
+        if len(exact) == 1:
+            return exact[0], ""
+        if len(exact) > 1:
+            return None, "存在多个同名用户，请改用编号操作"
+        return None, "未找到该昵称对应的用户"
 
     def _apply_mod_command(self, event: Event, op: str, arg: str) -> bool:
-        now, _ = self._tick()
+        now, mod_seq = self._tick()
         actor = self._nickname(event.nickname, event.uid)
+        raw_cmd = event.text.strip()[:24]
+        before = self._undo_state()
+
+        def fail(reason: str) -> bool:
+            self._last_mod_action = {
+                "text": f"房管 {actor} 弹幕「{raw_cmd}」未执行：{reason}",
+                "ok": False,
+                "at": now,
+                "seq": mod_seq,
+            }
+            return False
+
+        def succeed(text: str) -> bool:
+            self._remember_undo(f"mod:{op}", before)
+            self._last_mod_action = {
+                "text": text,
+                "ok": True,
+                "at": now,
+                "seq": mod_seq,
+            }
+            return True
+
         try:
             if op == "next":
                 changed, _ = self._next_serving()
-                if changed:
-                    self._last_mod_action = {"text": f"房管 {actor} 弹幕执行：下一位", "at": now}
-                return changed
+                if not changed:
+                    return fail("当前没有可叫号或正在服务的用户")
+                return succeed(f"房管 {actor} 弹幕执行：下一位")
             if op in ("pause", "resume"):
                 val = 0 if op == "pause" else 1
                 changed = val != self._state()["accepting"]
                 self.db.execute("UPDATE app_state SET accepting=? WHERE id=1", (val,))
                 if val:
                     changed = self._drain_pending() or changed
-                if changed:
-                    label = "暂停排队" if op == "pause" else "恢复排队"
-                    self._last_mod_action = {"text": f"房管 {actor} 弹幕执行：{label}", "at": now}
-                return changed
-            target = self._resolve_mod_target(op, arg)
+                if not changed:
+                    return fail("当前已处于暂停状态" if val == 0 else "当前已处于接收排队状态")
+                label = "暂停排队" if op == "pause" else "恢复排队"
+                return succeed(f"房管 {actor} 弹幕执行：{label}")
+            target, reason = self._resolve_mod_target(op, arg)
             if target is None:
-                return False
+                return fail(reason)
             self._apply_entry_op(op, target)
             op_label = {"hold": "过号保留", "restore": "恢复优先", "top": "置顶", "delete": "移除"}[op]
-            self._last_mod_action = {
-                "text": f"房管 {actor} 弹幕执行：{op_label}「{target['nickname']}」",
-                "at": now,
-            }
-            return True
+            return succeed(f"房管 {actor} 弹幕执行：{op_label}「{target['nickname']}」")
         except QueueError as exc:
-            self._last_mod_action = {
-                "text": f"房管 {actor} 弹幕「{event.text.strip()[:24]}」未执行：{exc}",
-                "at": now,
-            }
-            return False
+            return fail(str(exc))
 
     def _apply_action(self, action: dict):
         kind = action["action"]
@@ -1391,6 +1427,7 @@ class QueueCore:
             undo_problem = "撤销记录异常，已忽略"
         return {
             "instance_id": self.instance_id, "revision": state["revision"],
+            "live_seq": self._live_seq,
             "accepting": bool(state["accepting"]),
             "queue_requirement": state["queue_requirement"],
             "rules": {
@@ -1412,6 +1449,7 @@ class QueueCore:
                 "dm_control_uids": self._parse_uid_list(state["dm_control_uids"]),
             },
             "last_mod_action": self._last_mod_action,
+            "adapter_status": dict(self._adapter_status),
             "announcement": state["announcement"],
             "undo": {"available": bool(undo) and not undo_problem,
                      "action": undo["action"] if undo else "", "reason": undo_problem},
@@ -1449,6 +1487,9 @@ class QueueCore:
     async def _execute(self, source: str, event_id: str, operation, admin_action=None):
         async with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
+            prev_live_seq = self._live_seq
+            prev_mod_action = self._last_mod_action
+            prev_undo_cache = self._undo_cache
             try:
                 duplicate = self.db.execute(
                     "SELECT 1 FROM processed_events WHERE source=? AND event_id=?",
@@ -1456,6 +1497,7 @@ class QueueCore:
                 ).fetchone() is not None
                 before = self._undo_state() if admin_action is not None and not duplicate else None
                 changed = False if duplicate else operation()
+                mod_feedback_changed = self._last_mod_action is not prev_mod_action
                 if changed and before is not None and admin_action != "undo":
                     self._remember_undo(admin_action, before)
                 if not duplicate:
@@ -1466,13 +1508,18 @@ class QueueCore:
                         self._prune_expired(now)
                 if changed:
                     self.db.execute("UPDATE app_state SET revision=revision+1 WHERE id=1")
+                if changed or mod_feedback_changed:
+                    self._live_seq += 1
                 snapshot = self._snapshot()
                 self.db.execute("COMMIT")
             except BaseException:
+                self._live_seq = prev_live_seq
+                self._last_mod_action = prev_mod_action
+                self._undo_cache = prev_undo_cache
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 raise
-            if changed:
+            if changed or mod_feedback_changed:
                 self._publish(snapshot)
             return {"ignored": False, "duplicate": duplicate, "snapshot": snapshot}
 
@@ -1516,6 +1563,31 @@ class QueueCore:
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 raise
+
+    async def set_adapter_status(self, status: dict) -> dict:
+        normalized = {
+            "state": str(status.get("state") or "connecting")[:32],
+            "label": str(status.get("label") or "")[:64],
+            "detail": str(status.get("detail") or "")[:160],
+            "updated_at": int(status.get("updated_at") or (time.time_ns() // 1_000_000)),
+        }
+        async with self._lock:
+            prev_status = self._adapter_status
+            prev_seq = self._live_seq
+            self.db.execute("BEGIN")
+            try:
+                self._adapter_status = normalized
+                self._live_seq += 1
+                snapshot = self._snapshot()
+                self.db.execute("COMMIT")
+            except BaseException:
+                self._adapter_status = prev_status
+                self._live_seq = prev_seq
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+            self._publish(snapshot)
+            return snapshot
 
     async def subscribe(self) -> asyncio.Queue:
         async with self._lock:
@@ -1602,6 +1674,8 @@ class QueueCore:
             return 0
         async with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
+            prev_live_seq = self._live_seq
+            prev_undo_cache = self._undo_cache
             try:
                 removed = 0
                 serving_removed = False
@@ -1627,9 +1701,12 @@ class QueueCore:
                     self.db.execute("DELETE FROM undo_action WHERE id=1")
                     self._undo_cache = None
                     self.db.execute("UPDATE app_state SET revision=revision+1 WHERE id=1")
+                    self._live_seq += 1
                     snapshot = self._snapshot()
                 self.db.execute("COMMIT")
             except BaseException:
+                self._live_seq = prev_live_seq
+                self._undo_cache = prev_undo_cache
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 raise

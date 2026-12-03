@@ -13,7 +13,8 @@ import httpx
 import websockets
 
 from adapters.base import (
-    BaseAdapter, Event, parse_cancel_command, parse_mod_command, parse_queue_command,
+    BaseAdapter, Event, describe_adapter_error,
+    parse_cancel_command, parse_mod_command, parse_queue_command, ws_connect_kwargs,
 )
 from adapters.bilibili import MAX_PACKET, packet, unpack_packets
 
@@ -304,8 +305,8 @@ class BilibiliWebAdapter(BaseAdapter):
     Cookie 会持久化保存在本机 `config.json` 中用于只读连接，绝不写入日志，切勿分享 `config.json`。
     """
 
-    def __init__(self, sink, config: dict):
-        super().__init__(sink)
+    def __init__(self, sink, config: dict, on_status=None):
+        super().__init__(sink, on_status=on_status)
         self.short_room_id = parse_room_id(config.get("room_id"))
         self.room_id: int | None = None
         self.anchor_uid: int | None = None
@@ -794,9 +795,11 @@ class BilibiliWebAdapter(BaseAdapter):
                 raise ValueError("网页弹幕服务端必须发送二进制帧")
             for operation, body in unpack_packets(frame, allow_brotli=True):
                 if operation == 8:
-                    if json.loads(body).get("code") != 0:
-                        raise RuntimeError("B站网页长连接鉴权失败")
+                    code = json.loads(body).get("code")
+                    if code != 0:
+                        raise RuntimeError(f"B站网页长连接鉴权失败（错误码 {code}）")
                     ready.set()
+                    await self.report_status("connected", "已连接（网页直连）")
                 elif operation == 3:
                     continue
                 elif operation == 5:
@@ -849,6 +852,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 tasks = []
                 ready = asyncio.Event()
                 try:
+                    await self.report_status("connecting", "正在连接 B 站...")
                     token, links = await self._fetch_session_info(client)
                     url = links[host_idx % len(links)]
                     protover = 3 if _has_brotli() else 2
@@ -866,6 +870,7 @@ class BilibiliWebAdapter(BaseAdapter):
                         close_timeout=5, max_size=MAX_PACKET,
                         origin="https://live.bilibili.com",
                         user_agent_header=USER_AGENT,
+                        **ws_connect_kwargs(),
                     ) as ws:
                         await ws.send(packet(7, json.dumps(auth_payload, separators=(",", ":")).encode()))
                         tasks = [
@@ -878,11 +883,13 @@ class BilibiliWebAdapter(BaseAdapter):
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    detail = describe_adapter_error(exc)
                     if isinstance(exc, (KeyError, RuntimeError, ValueError)):
                         log.warning("B站网页直连中断，将退避重连（%s: %s）",
                                     type(exc).__name__, str(exc)[:140])
                     else:
                         log.warning("B站网页直连中断，将退避重连（%s）", type(exc).__name__)
+                    await self.report_status("reconnecting", "B站连接断开 · 重连中", detail)
                 finally:
                     for task in tasks:
                         task.cancel()

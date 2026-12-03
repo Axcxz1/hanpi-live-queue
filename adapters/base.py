@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -148,11 +151,49 @@ class Event:
 
 
 EventSink = Callable[[Event], Awaitable[dict]]
+StatusSink = Callable[[dict], Awaitable[None]]
+
+
+def ws_connect_kwargs(connect_fn=None) -> dict:
+    """在支持 proxy 参数的 websockets 版本上显式禁用系统代理，与 httpx 保持一致。"""
+    if connect_fn is None:
+        import websockets
+        connect_fn = websockets.connect
+    try:
+        params = inspect.signature(connect_fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    return {"proxy": None} if "proxy" in params else {}
+
+
+def describe_adapter_error(exc: Exception) -> str:
+    """生成不含敏感凭据的接入错误摘要。"""
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status_code, int):
+        return f"HTTP {status_code}"
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return "连接或读取超时"
+    if isinstance(exc, (RuntimeError, ValueError)):
+        text = str(exc).strip()
+        if text.startswith(("B站", "平台", "网页", "不支持")):
+            return text[:120]
+    return type(exc).__name__
 
 
 class BaseAdapter(ABC):
-    def __init__(self, sink: EventSink):
+    def __init__(self, sink: EventSink, on_status: StatusSink | None = None):
         self.sink = sink
+        self.on_status = on_status
+
+    async def report_status(self, state: str, label: str, detail: str = "") -> None:
+        if self.on_status is None:
+            return
+        await self.on_status({
+            "state": state,
+            "label": label,
+            "detail": str(detail or "")[:160],
+            "updated_at": int(time.time() * 1000),
+        })
 
     @abstractmethod
     async def run(self) -> None:

@@ -463,3 +463,102 @@ def test_open_live_dm_parses_is_admin_and_moderator_commands(adapter):
     chat = message()
     chat["data"].update({"msg": "什么时候下一位呀", "is_admin": 1})
     assert adapter.normalize(chat) is None
+
+
+def test_ws_connect_kwargs_detects_proxy_parameter():
+    from adapters.base import ws_connect_kwargs
+
+    def modern(uri, *, proxy=True):
+        pass
+
+    def legacy(uri, *, ping_interval=None):
+        pass
+
+    assert ws_connect_kwargs(modern) == {"proxy": None}
+    assert ws_connect_kwargs(legacy) == {}
+    assert ws_connect_kwargs() == {"proxy": None}
+
+
+@pytest.mark.asyncio
+async def test_open_live_ws_passes_proxy_none_and_reports_status(monkeypatch):
+    statuses = []
+
+    async def record_status(status):
+        statuses.append(status)
+
+    adapter = BilibiliOpenLiveAdapter(AsyncMock(return_value={}), {
+        "app_id": 123, "access_key_id": "offline-key",
+        "access_key_secret": "offline-secret", "identity_code": "secret-code-do-not-leak",
+    }, on_status=record_status)
+
+    seen_kwargs = []
+    ready_seen = asyncio.Event()
+    frames = iter([packet(8, b'{"code":0}'), ConnectionError("drop")])
+
+    class FakeWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, data):
+            pass
+
+        async def recv(self):
+            val = next(frames)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+    def connect(url, **kwargs):
+        seen_kwargs.append(kwargs)
+        return FakeWS()
+
+    async def stop_sleep(seconds):
+        ready_seen.set()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(bilibili.websockets, "connect", connect)
+    monkeypatch.setattr(bilibili.asyncio, "sleep", stop_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await adapter._websocket_loop({
+            "wss_link": ["wss://offline.invalid/sub"],
+            "auth_body": '{"key":"offline-auth"}',
+        })
+
+    assert seen_kwargs and seen_kwargs[0].get("proxy") is None
+    states = [s["state"] for s in statuses]
+    assert "connecting" in states
+    assert "connected" in states
+    assert "reconnecting" in states
+    assert any("开放平台" in s["label"] for s in statuses if s["state"] == "connected")
+    assert all("secret-code-do-not-leak" not in s["detail"] for s in statuses)
+
+
+@pytest.mark.asyncio
+async def test_open_live_run_failure_reports_reconnecting_with_sanitized_code(monkeypatch):
+    statuses = []
+
+    async def record_status(status):
+        statuses.append(status)
+
+    adapter = BilibiliOpenLiveAdapter(AsyncMock(return_value={}), {
+        "app_id": 123, "access_key_id": "offline-key",
+        "access_key_secret": "offline-secret", "identity_code": "secret-code-7007",
+    }, on_status=record_status)
+
+    async def fail_api(client, path, payload, *, timeout=None):
+        raise RuntimeError("B站 API /v2/app/start 错误码 7007")
+
+    async def stop_sleep(seconds):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(adapter, "_api", fail_api)
+    monkeypatch.setattr(bilibili.asyncio, "sleep", stop_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.run()
+
+    reconn = [s for s in statuses if s["state"] == "reconnecting"]
+    assert reconn and "7007" in reconn[-1]["detail"]
+    assert "secret-code-7007" not in reconn[-1]["detail"]

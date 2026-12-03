@@ -106,6 +106,9 @@
     .status { display: inline-flex; align-items: center; gap: 6px; color: #fde68a; font-size: 12px; }
     .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .status.live { color: #7dd3fc; }
+    .status.ok { color: #86efac; }
+    .status.warn { color: #fde68a; }
+    .status.err { color: #fda4af; }
     .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
     .stack { display: grid; gap: 16px; }
     .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
@@ -439,7 +442,8 @@
         </div>
       </div>
       <div class="actions">
-        <span class="status" :class="{ live: connected }">{{ shutDown ? '服务已关闭' : (connected ? '实时连接中' : (httpAvailable ? '实时连接中断 · 定时同步中' : '连接中 · 3 秒自动重连')) }}</span>
+        <span class="status" :class="{ live: connected }">{{ shutDown ? '控制台：服务已关闭' : (connected ? '控制台：实时连接中' : (httpAvailable ? '控制台：定时同步中' : '控制台：3 秒自动重连')) }}</span>
+        <span class="status" :class="adapterStatusClass" :title="s.adapter_status?.detail || ''">{{ adapterStatusText }}</span>
         <button @click="openSetup" :disabled="shutDown">接入设置 · {{ adapterLabel(setupState.adapter) }}</button>
         <button @click="togglePreview" :disabled="loadingPreview || shutDown">{{ showPreview ? '收起 OBS 预览' : 'OBS 实时预览' }}</button>
         <button class="primary" @click="copyOverlay('boot')" :disabled="copying || shutDown">{{ copying ? '正在复制…' : '复制防白屏本地链接（先开直播姬用）' }}</button>
@@ -833,7 +837,7 @@
           overlay_opacity: 90,
         });
         const searchQuery = ref('');
-        let lastSeenModAt = 0, lastModInitialized = false;
+        let lastSeenModKey = '', lastModInitialized = false;
         const searchTerm = computed(() => searchQuery.value.trim().toLowerCase());
         const matchesSearch = entry => {
           const term = searchTerm.value;
@@ -885,6 +889,17 @@
         function adapterLabel(name) {
           return ({ bilibili: '官方开放平台', bilibili_web: '扫码直连', mock: '离线体验' })[name] || name;
         }
+        const adapterStatusClass = computed(() => {
+          const state = s.value.adapter_status?.state;
+          if (state === 'connected') return 'ok';
+          if (state === 'error') return 'err';
+          return 'warn';
+        });
+        const adapterStatusText = computed(() => {
+          const st = s.value.adapter_status;
+          if (!st || !st.label) return adapterLabel(setupState.adapter);
+          return st.detail ? `${st.label}（${st.detail}）` : st.label;
+        });
         function isLegacyMismatchUid(uid) {
           const text = String(uid || '').trim();
           if (setupState.adapter === 'bilibili') return /^\d+$/.test(text);
@@ -1187,11 +1202,19 @@
             rulesDraft.dm_control_enabled = Boolean(r.dm_control_enabled);
             rulesDraft.dm_control_uids_text = Array.isArray(r.dm_control_uids) ? r.dm_control_uids.join(', ') : '';
           }
-          if (value.last_mod_action && value.last_mod_action.at && value.last_mod_action.at !== lastSeenModAt) {
-            lastSeenModAt = value.last_mod_action.at;
-            if (lastModInitialized) {
-              error.value = '';
-              notice.value = value.last_mod_action.text || '';
+          if (value.last_mod_action && value.last_mod_action.at) {
+            const modKey = `${value.last_mod_action.seq ?? value.last_mod_action.at}:${value.last_mod_action.at}`;
+            if (modKey !== lastSeenModKey) {
+              lastSeenModKey = modKey;
+              if (lastModInitialized) {
+                if (value.last_mod_action.ok === false) {
+                  notice.value = '';
+                  error.value = value.last_mod_action.text || '';
+                } else {
+                  error.value = '';
+                  notice.value = value.last_mod_action.text || '';
+                }
+              }
             }
           }
           lastModInitialized = true;
@@ -1377,14 +1400,20 @@
           const httpUrl = result.url;
           const parsed = new URL(httpUrl, location.href);
           previewUrl.value = parsed.pathname + parsed.search;
-          overlayUrl.value = (mode === 'boot' && result.boot_url) ? result.boot_url : httpUrl;
-          return overlayUrl.value;
+          if (mode === 'boot' || mode === 'url') {
+            if (!result.persistent) {
+              overlayUrl.value = '';
+              return { url: '', persistent: false };
+            }
+            overlayUrl.value = (mode === 'boot' && result.boot_url) ? result.boot_url : httpUrl;
+          }
+          return { url: overlayUrl.value, persistent: Boolean(result.persistent) };
         }
         async function togglePreview() {
           if (showPreview.value) { showPreview.value = false; return; }
           loadingPreview.value = true; error.value = '';
           try {
-            if (!previewUrl.value) await fetchOverlayLink('url');
+            if (!previewUrl.value) await fetchOverlayLink('preview');
             showPreview.value = true;
           } catch (failure) { error.value = failure.message; }
           finally { loadingPreview.value = false; }
@@ -1392,21 +1421,28 @@
         async function copyOverlay(mode = 'url') {
           copying.value = true; error.value = ''; notice.value = '';
           try {
-            const url = await fetchOverlayLink(mode);
+            const link = await fetchOverlayLink(mode);
+            if (!link.persistent) {
+              error.value = '当前展示令牌为本次运行临时生成，重启后失效。请先点击「接入设置」并保存一次配置（写入 config.json）后再复制 OBS 链接。';
+              return;
+            }
             const tip = mode === 'boot'
               ? '防白屏本地链接已复制：先开直播姬/OBS再开排队机也能自动加载显示'
               : 'OBS 常规网页链接已复制，可直接粘贴到浏览器源';
-            notice.value = await LiveQueue.copyText(url) ? tip
+            notice.value = await LiveQueue.copyText(link.url) ? tip
               : '浏览器未允许自动复制，请选中上方完整链接手动复制';
           } catch (failure) { error.value = failure.message; }
           finally { copying.value = false; }
         }
         return { s, connected: queue.connected, httpAvailable: queue.httpAvailable, ready: queue.ready, connectionError: queue.error,
-          themes, themeName,
+          themes, themeName, adapterStatusClass, adapterStatusText,
           actionName: action => ({add:'添加用户',next:'完成并下一位',delete:'删除用户',
             clear_main:'清空主队列',clear_hold:'清空保留队列',hold:'移入保留',restore:'恢复优先',
             top:'手动置顶',note:'修改备注',set_payment:'修改身份金额',accepting:'接收开关',
-            queue_requirement:'修改排队条件',rules:'修改排队与插队规则',announcement:'滚动说明',hold_title:'修改保留区名称',display:'展示设置'}[action] || '管理操作'),
+            queue_requirement:'修改排队条件',rules:'修改排队与插队规则',announcement:'滚动说明',hold_title:'修改保留区名称',display:'展示设置',
+            'mod:next':'房管弹幕：下一位','mod:pause':'房管弹幕：暂停排队','mod:resume':'房管弹幕：恢复排队',
+            'mod:hold':'房管弹幕：移入保留','mod:restore':'房管弹幕：恢复优先','mod:top':'房管弹幕：手动置顶',
+            'mod:delete':'房管弹幕：移除'}[action] || '管理操作'),
           busy, copying, shuttingDown, shutDown, notice, error, disabled, dockExpanded, overlayUrl, previewUrl, showPreview, loadingPreview, previewScale, previewWidth,
           togglePreview, selectTheme, onMasterFontInput, applyLayoutPreset, shutdownServer, announcementDraft, announcementFontSizeDraft, announcementDirty,
           holdTitle, editingHoldTitle, holdTitleDraft, startEditHoldTitle, saveHoldTitle,

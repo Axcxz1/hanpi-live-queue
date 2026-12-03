@@ -2367,3 +2367,199 @@ async def test_overlay_link_includes_local_boot_url(tmp_path, monkeypatch):
             assert "overlay-boot.html?" in data["boot_url"]
             assert "port=8020" in data["boot_url"]
             assert "token=overlay-secret-token-123456" in data["boot_url"]
+            assert data["persistent"] is True
+
+
+@pytest.mark.asyncio
+async def test_mod_command_undo_and_failure_feedback_transaction(tmp_path):
+    from adapters.base import Event
+
+    core = QueueCore(tmp_path / "mod_undo.db", {"min_gift_price": 5})
+    await core.open()
+    try:
+        sub = await core.subscribe()
+        sub.get_nowait()
+
+        await core.action({"request_id": "req-rules-mod-1", "action": "rules", "dm_control_enabled": True, "allow_free_hold": False})
+        await core.action({"request_id": "req-add-a", "action": "add", "uid": "u1", "nickname": "小甲", "note": ""})
+        await core.action({"request_id": "req-add-b", "action": "add", "uid": "u2", "nickname": "小乙", "note": ""})
+        await core.action({"request_id": "req-promote-a", "action": "next"})
+        while not sub.empty():
+            sub.get_nowait()
+
+        # 1) 房管弹幕「下一位」可撤销且同时恢复服务位与等待区
+        res = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-next-1",
+            uid="mod1", nickname="房管1", text="下一位", is_moderator=True,
+        ))
+        snap1 = res["snapshot"]
+        assert snap1["serving"]["uid"] == "u2"
+        assert snap1["undo"]["available"] is True
+        assert snap1["undo"]["action"] == "mod:next"
+        assert snap1["last_mod_action"]["ok"] is True
+
+        # 2) 禁止普通观众入保留区 -> 房管「过号」失败，推送实时失败通知，但不覆盖原有撤销记录
+        rev_before = snap1["revision"]
+        seq_before = snap1["live_seq"]
+        while not sub.empty():
+            sub.get_nowait()
+
+        res_fail = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-hold-fail-1",
+            uid="mod1", nickname="房管1", text="过号", is_moderator=True,
+        ))
+        pushed = await asyncio.wait_for(sub.get(), timeout=1)
+        assert pushed["revision"] == rev_before
+        assert pushed["live_seq"] == seq_before + 1
+        assert pushed["last_mod_action"]["ok"] is False
+        assert "付费" in pushed["last_mod_action"]["text"]
+        assert pushed["undo"]["available"] is True
+        assert pushed["undo"]["action"] == "mod:next"
+        assert res_fail["snapshot"]["live_seq"] == pushed["live_seq"]
+
+        # 3) 执行撤销，同时恢复小甲在 serving、小乙回 main
+        undone = await core.action({"request_id": "req-undo-mod-next", "action": "undo"})
+        s_undone = undone["snapshot"]
+        assert s_undone["serving"]["uid"] == "u1"
+        assert [x["uid"] for x in s_undone["main"]] == ["u2"]
+
+        # 4) 空服务位发送「过号」也会推送 ok=False 反馈；「重名」与「不存在目标」亦同
+        after_n1 = (await core.action({"request_id": "req-clear-n1", "action": "next", "cycle_id": s_undone["serving"]["cycle_id"]}))["snapshot"]
+        await core.action({"request_id": "req-clear-n2", "action": "next", "cycle_id": after_n1["serving"]["cycle_id"]})
+        assert (await core.snapshot())["serving"] is None
+        res_empty_hold = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-hold-empty",
+            uid="mod1", nickname="房管1", text="过号", is_moderator=True,
+        ))
+        assert res_empty_hold["snapshot"]["last_mod_action"]["ok"] is False
+        assert "服务位为空" in res_empty_hold["snapshot"]["last_mod_action"]["text"]
+
+        # 不存在目标也触发 ok=False
+        res_missing = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-top-missing",
+            uid="mod1", nickname="房管1", text="置顶 99", is_moderator=True,
+        ))
+        assert res_missing["snapshot"]["last_mod_action"]["ok"] is False
+        assert "未找到" in res_missing["snapshot"]["last_mod_action"]["text"]
+
+        # 5) 暂停期间收到礼物缓冲，房管「恢复排队」触发 _drain_pending() 后仍可安全撤销
+        await core.action({"request_id": "req-pause-1", "action": "accepting", "accepting": False})
+        await core.handle_event(Event(
+            kind="gift", source="bili", event_id="gift-pending-1",
+            uid="u3", nickname="金主丙", paid=True, amount_milli=10000,
+        ))
+        assert (await core.snapshot())["main"] == []
+        res_resume = await core.handle_event(Event(
+            kind="danmaku", source="bili", event_id="mod-resume-1",
+            uid="mod1", nickname="房管1", text="恢复排队", is_moderator=True,
+        ))
+        assert res_resume["snapshot"]["undo"]["action"] == "mod:resume"
+        assert [x["uid"] for x in res_resume["snapshot"]["main"]] == ["u3"]
+
+        undone_resume = await core.action({"request_id": "req-undo-mod-resume", "action": "undo"})
+        assert undone_resume["snapshot"]["accepting"] is False
+        assert undone_resume["snapshot"]["main"] == []
+    finally:
+        await core.close()
+
+
+@pytest.mark.asyncio
+async def test_overlay_token_persistent_lifecycle_and_adapter_generation(tmp_path, monkeypatch):
+    import json, httpx
+
+    cfg_path = tmp_path / "cfg.json"
+    db_path = tmp_path / "persist.db"
+    cfg_path.write_text(json.dumps({
+        "host": "127.0.0.1", "port": 8021,
+        "database_path": str(db_path),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "CHANGE_ME_TOO",
+    }), encoding="utf-8")
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+
+    import app as app_mod
+    test_app = app_mod.app
+    async with test_app.router.lifespan_context(test_app):
+        # 1) 占位符 overlay_token：即使 _needs_setup 为 False，也必须报告 persistent=False，不返回 boot_url
+        assert test_app.state.config["_needs_setup"] is False
+        assert test_app.state.config["_overlay_token_persistent"] is False
+        transport = httpx.ASGITransport(app=test_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8021") as client:
+            headers = {"Authorization": "Bearer admin-secret-token-123456"}
+            r_link1 = await client.get("/api/admin/overlay-link", headers=headers)
+            assert r_link1.status_code == 200
+            d1 = r_link1.json()
+            assert d1["persistent"] is False and d1["boot_url"] == ""
+            ov_snap = app_mod.project_snapshot(await test_app.state.core.snapshot(), "overlay")
+            assert "adapter_status" not in ov_snap and "last_mod_action" not in ov_snap and "live_seq" in ov_snap
+
+            # 2) 保存配置失败时，persistent 仍为 False
+            def fail_persist(c):
+                raise OSError("disk full")
+
+            monkeypatch.setattr(app_mod, "_persist_config", fail_persist)
+            with pytest.raises(OSError, match="disk full"):
+                await app_mod.save_setup(
+                    app_mod.SetupBody(adapter="mock"),
+                    type("Req", (), {"app": test_app})(),
+                )
+            assert test_app.state.config["_overlay_token_persistent"] is False
+            monkeypatch.undo()
+            monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+
+            # 3) 热切换代数隔离：旧世代回调不得覆盖当前世代适配器状态
+            gen1 = test_app.state.adapter_generation
+            stale_cb = app_mod._make_status_callback(test_app, test_app.state.core, gen1)
+            r_setup = await client.post("/api/admin/setup", headers=headers, json={"adapter": "mock"})
+            assert r_setup.status_code == 200
+            assert test_app.state.adapter_generation > gen1
+            await stale_cb({"state": "reconnecting", "label": "旧连接断线", "detail": "stale"})
+            cur_snap = await test_app.state.core.snapshot()
+            assert cur_snap["adapter_status"]["state"] == "connected"
+            assert cur_snap["adapter_status"]["label"] == "离线体验"
+
+            # 4) 保存成功后，persistent 变为 True 且返回 boot_url
+            r_link2 = await client.get("/api/admin/overlay-link", headers=headers)
+            d2 = r_link2.json()
+            assert d2["persistent"] is True and "overlay-boot.html?" in d2["boot_url"]
+            saved_token = json.loads(cfg_path.read_text(encoding="utf-8"))["overlay_token"]
+
+    # 5) 模拟重启再次加载保存后的 config.json：persistent=True 且展示鉴权有效
+    async with test_app.router.lifespan_context(test_app):
+        transport = httpx.ASGITransport(app=test_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8021") as client:
+            r_link3 = await client.get(
+                "/api/admin/overlay-link",
+                headers={"Authorization": "Bearer admin-secret-token-123456"},
+            )
+            assert r_link3.json()["persistent"] is True
+            r_ov = await client.get("/api/snapshot", headers={"Authorization": f"Bearer {saved_token}"})
+            assert r_ov.status_code == 200
+            assert "adapter_status" not in r_ov.json()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_adapter_task_crash_marks_adapter_status_error(tmp_path):
+    from types import SimpleNamespace
+    import app as app_mod
+
+    core = QueueCore(tmp_path / "crash.db", {"min_gift_price": 5})
+    await core.open()
+    try:
+        fake_app = SimpleNamespace(state=SimpleNamespace(adapter_generation=2, core=core))
+
+        class CrashingAdapter:
+            async def run(self):
+                raise RuntimeError("B站内部致命异常")
+
+        task = app_mod._start_adapter_task(CrashingAdapter(), fake_app, generation=2)
+        with pytest.raises(RuntimeError):
+            await task
+        await asyncio.sleep(0)
+        snap = await core.snapshot()
+        assert snap["adapter_status"]["state"] == "error"
+        assert "异常停止" in snap["adapter_status"]["label"]
+        assert "B站内部致命异常" in snap["adapter_status"]["detail"]
+    finally:
+        await core.close()

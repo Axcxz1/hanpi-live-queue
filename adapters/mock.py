@@ -6,6 +6,7 @@ from adapters.base import BaseAdapter, Event, yuan_to_milli
 class MockAdapter(BaseAdapter):
     async def run(self) -> None:
         # 不自动制造事件，使用管理端模拟器主动提交。
+        await self.report_status("connected", "离线体验")
         await asyncio.Event().wait()
 
     async def emit(

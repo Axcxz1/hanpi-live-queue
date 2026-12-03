@@ -482,3 +482,72 @@ def test_web_danmu_identifies_room_admin_and_anchor(web_adapter):
     normal_msg = {"cmd": "DANMU_MSG", "info": [[0, 1, 25, 0, 1], "下一位", [77777, "水友", 0], [], [], [], [], 0]}
     ev3 = web_adapter.normalize(normal_msg)
     assert ev3 is not None and ev3.is_moderator is False
+
+
+@pytest.mark.asyncio
+async def test_web_adapter_passes_proxy_none_and_reports_status(monkeypatch):
+    statuses = []
+
+    async def record_status(status):
+        statuses.append(status)
+
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": "101", "sessdata": "secret-sessdata-xyz",
+    }, on_status=record_status)
+    adapter.room_id = 200100
+    seen_kwargs = []
+    attempt = 0
+
+    async def fake_fetch(client):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 2:
+            raise RuntimeError("B站网页接口触发风控(-352)，请更换小号")
+        return "dm-token", ["wss://offline.invalid/sub"]
+
+    frames = iter([packet(8, b'{"code":0}'), ConnectionError("drop")])
+
+    class FakeWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, data):
+            pass
+
+        async def recv(self):
+            val = next(frames)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+    def connect(url, **kwargs):
+        seen_kwargs.append(kwargs)
+        return FakeWS()
+
+    sleep_calls = 0
+
+    async def fake_sleep(seconds):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls >= 2:
+            raise asyncio.CancelledError
+
+    async def hang_heartbeat(ws, ready):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(adapter, "_fetch_session_info", fake_fetch)
+    monkeypatch.setattr(adapter, "_ws_heartbeat", hang_heartbeat)
+    monkeypatch.setattr(bilibili_web.websockets, "connect", connect)
+    monkeypatch.setattr(bilibili_web.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.run()
+
+    assert seen_kwargs and seen_kwargs[0].get("proxy") is None
+    assert any(s["state"] == "connected" and "网页直连" in s["label"] for s in statuses)
+    reconn = [s for s in statuses if s["state"] == "reconnecting"]
+    assert len(reconn) >= 2
+    assert "-352" in reconn[-1]["detail"]
+    assert all("secret-sessdata-xyz" not in s["detail"] for s in statuses)

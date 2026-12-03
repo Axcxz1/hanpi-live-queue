@@ -67,8 +67,14 @@ window.LiveQueue = (() => {
       const previous = snapshot.value;
       if (!fromSocket && sawSocketSnapshot && data.instance_id !== previous.instance_id) return false;
       if (fromSocket) sawSocketSnapshot = true;
-      if (data.instance_id === previous.instance_id && data.revision <= previous.revision)
-        return data.revision === previous.revision;
+      if (data.instance_id === previous.instance_id) {
+        if (data.revision < previous.revision) return false;
+        if (data.revision === previous.revision) {
+          const nextSeq = Number.isInteger(data.live_seq) ? data.live_seq : 0;
+          const prevSeq = Number.isInteger(previous.live_seq) ? previous.live_seq : 0;
+          if (nextSeq <= prevSeq) return nextSeq === prevSeq;
+        }
+      }
       snapshot.value = data;
       ready.value = true;
       return true;
@@ -185,7 +191,7 @@ window.LiveQueue = (() => {
     });
     onUnmounted(stop);
 
-    return { snapshot, connected, httpAvailable, error, ready, refresh, stop,
+    return { snapshot, connected, httpAvailable, error, ready, refresh, stop, apply,
       act: (action, values = {}) => mutate("/api/admin/actions", { action, ...values }),
       simulate: values => mutate("/api/admin/simulate", values) };
   }

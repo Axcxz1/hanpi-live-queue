@@ -14,7 +14,8 @@ import httpx
 import websockets
 
 from adapters.base import (
-    BaseAdapter, Event, parse_cancel_command, parse_mod_command, parse_queue_command,
+    BaseAdapter, Event, describe_adapter_error,
+    parse_cancel_command, parse_mod_command, parse_queue_command, ws_connect_kwargs,
 )
 
 log = logging.getLogger(__name__)
@@ -91,8 +92,8 @@ def unpack_packets(data: bytes, depth: int = 0, allow_brotli: bool = False):
 class BilibiliOpenLiveAdapter(BaseAdapter):
     """开放平台身份码模式。凭据只留在后端，不是网页登录 Cookie 模式。"""
 
-    def __init__(self, sink, config: dict):
-        super().__init__(sink)
+    def __init__(self, sink, config: dict, on_status=None):
+        super().__init__(sink, on_status=on_status)
         for key in ("app_id", "access_key_id", "access_key_secret", "identity_code"):
             if not config.get(key):
                 raise ValueError(f"bilibili.{key} 未配置")
@@ -257,9 +258,11 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
                 raise ValueError("平台必须发送二进制帧")
             for operation, body in unpack_packets(frame):
                 if operation == 8:
-                    if json.loads(body).get("code") != 0:
-                        raise RuntimeError("B站长连接鉴权失败")
+                    code = json.loads(body).get("code")
+                    if code != 0:
+                        raise RuntimeError(f"B站长连接鉴权失败（错误码 {code}）")
                     ready.set()
+                    await self.report_status("connected", "已连接（官方开放平台）")
                 elif operation == 3:
                     # 心跳回包也是有效入站帧，重新开始下一轮读超时；不视为鉴权成功。
                     continue
@@ -315,9 +318,11 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
         while True:
             tasks = []
             try:
+                await self.report_status("connecting", "正在连接 B 站...")
                 async with websockets.connect(
                     links[index % len(links)], ping_interval=None,
                     open_timeout=15, close_timeout=5, max_size=MAX_PACKET,
+                    **ws_connect_kwargs(),
                 ) as ws:
                     await ws.send(packet(7, json.dumps(auth).encode()))
                     ready = asyncio.Event()
@@ -329,7 +334,9 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("B站长连接中断，将重连（%s）", type(exc).__name__)
+                detail = describe_adapter_error(exc)
+                log.warning("B站长连接中断，将重连（%s）", detail)
+                await self.report_status("reconnecting", "B站连接断开 · 重连中", detail)
             finally:
                 for task in tasks:
                     task.cancel()
@@ -347,6 +354,7 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             while True:
                 game_id, tasks = None, []
                 try:
+                    await self.report_status("connecting", "正在连接 B 站...")
                     data = await self._api(client, "/v2/app/start", {
                         "code": self.config["identity_code"], "app_id": self.app_id,
                     })
@@ -360,11 +368,13 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    detail = describe_adapter_error(exc)
                     if isinstance(exc, (KeyError, RuntimeError, ValueError)):
                         log.warning("B站接入会话中断，将重建（%s: %s）",
                                     type(exc).__name__, str(exc)[:120])
                     else:
                         log.warning("B站接入会话中断，将重建（%s）", type(exc).__name__)
+                    await self.report_status("reconnecting", "B站连接断开 · 重连中", detail)
                 finally:
                     for task in tasks:
                         task.cancel()

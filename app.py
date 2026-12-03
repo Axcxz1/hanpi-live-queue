@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from adapters.base import describe_adapter_error
 from adapters.mock import MockAdapter
 from queue_core import QueueCore, QueueError
 
@@ -135,13 +136,31 @@ class SetupBody(BaseModel):
     clear_legacy_uids: bool = False
 
 
-def _build_adapter(core: QueueCore, mock: MockAdapter, config: dict):
+def _initial_adapter_status(adapter_name: str) -> dict:
+    if adapter_name == "mock":
+        return {"state": "connected", "label": "离线体验", "detail": "", "updated_at": int(time.time() * 1000)}
+    return {"state": "connecting", "label": "正在连接 B 站...", "detail": "", "updated_at": int(time.time() * 1000)}
+
+
+def _make_status_callback(target_app: FastAPI, core: QueueCore, generation: int):
+    async def _on_status(status: dict) -> None:
+        if getattr(target_app.state, "adapter_generation", 0) != generation:
+            return
+        await core.set_adapter_status(status)
+    return _on_status
+
+
+def _build_adapter(core: QueueCore, mock: MockAdapter, config: dict, on_status=None):
     if config["adapter"] == "bilibili":
         from adapters.bilibili import BilibiliOpenLiveAdapter
-        return BilibiliOpenLiveAdapter(core.handle_event, config.get("bilibili", {}))
+        adapter = BilibiliOpenLiveAdapter(core.handle_event, config.get("bilibili", {}))
+        adapter.on_status = on_status
+        return adapter
     if config["adapter"] == "bilibili_web":
         from adapters.bilibili_web import BilibiliWebAdapter
-        return BilibiliWebAdapter(core.handle_event, config.get("bilibili_web", {}))
+        adapter = BilibiliWebAdapter(core.handle_event, config.get("bilibili_web", {}))
+        adapter.on_status = on_status
+        return adapter
     return mock
 
 
@@ -293,16 +312,20 @@ def load_config() -> dict:
     if config["adapter"] not in ("mock", "bilibili", "bilibili_web"):
         raise ValueError("adapter 只能为 mock、bilibili 或 bilibili_web")
     generated_admin = False
+    overlay_persistent = True
     for key in ("admin_token", "overlay_token"):
         value = config.get(key)
         if value in (None, "", "CHANGE_ME", "CHANGE_ME_TOO"):
             config[key] = secrets.token_urlsafe(32)
             if key == "admin_token":
                 generated_admin = True
+            else:
+                overlay_persistent = False
             log.warning("%s 使用本次运行临时令牌；固定令牌请写入 config.json", key)
         elif not isinstance(value, str) or len(value) < 16:
             raise ValueError(f"{key} 至少需要 16 字符")
     config["_generated_admin_token"] = generated_admin
+    config["_overlay_token_persistent"] = overlay_persistent
     if config["admin_token"] == config["overlay_token"]:
         raise ValueError("管理令牌与展示令牌不能相同")
     database = Path(config["database_path"])
@@ -350,7 +373,7 @@ def project_snapshot(snapshot: dict, role: str) -> dict:
         return {key: entry[key] for key in fields if key in entry}
 
     result = {key: snapshot[key] for key in
-              ("instance_id", "revision", "accepting", "queue_requirement",
+              ("instance_id", "revision", "live_seq", "accepting", "queue_requirement",
                "announcement", "stats", "guard_stats", "display")}
     result["serving"] = item(snapshot["serving"]) if snapshot["serving"] else None
     result["main"] = [item(entry) for entry in snapshot["main"]]
@@ -364,9 +387,12 @@ async def lifespan(app: FastAPI):
     logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
     config = getattr(app.state, "bootstrap_config", None) or load_config()
     core = QueueCore(config["database_path"], config)
-    mock = MockAdapter(core.handle_event)
-    adapter = _build_adapter(core, mock, config)
+    app.state.adapter_generation = 1
+    on_status = _make_status_callback(app, core, 1)
+    mock = MockAdapter(core.handle_event, on_status=on_status)
+    adapter = _build_adapter(core, mock, config, on_status=on_status)
     await core.open()
+    await core.set_adapter_status(_initial_adapter_status(config["adapter"]))
     app.state.config, app.state.core, app.state.mock = config, core, mock
     app.state.active_ws = 0
     app.state.ws_clients = set()
@@ -375,7 +401,7 @@ async def lifespan(app: FastAPI):
     app.state.shutdown_tasks = set()
     app.state.qr_sessions = {}
     app.state.adapter_lock = asyncio.Lock()
-    app.state.adapter_task = _start_adapter_task(adapter)
+    app.state.adapter_task = _start_adapter_task(adapter, app, 1)
     local_host = config["host"]
     if local_host in ("0.0.0.0", "::"):
         local_host = "127.0.0.1"
@@ -478,13 +504,20 @@ async def overlay_link(request: Request):
     version = str((ROOT / "static" / "overlay.html").stat().st_mtime_ns)
     port = int(config.get("port", 8000))
     boot_uri = (ROOT / "static" / "overlay-boot.html").resolve().as_uri()
-    return {
-        "url": base.rstrip("/") + "/overlay?" + urlencode({
-            "token": config["overlay_token"], "v": version,
-        }),
-        "boot_url": boot_uri + "?" + urlencode({
+    persistent = bool(config.get("_overlay_token_persistent", True))
+    url = base.rstrip("/") + "/overlay?" + urlencode({
+        "token": config["overlay_token"], "v": version,
+    })
+    boot_url = (
+        boot_uri + "?" + urlencode({
             "port": port, "token": config["overlay_token"], "v": version,
-        }),
+        })
+        if persistent else ""
+    )
+    return {
+        "url": url,
+        "boot_url": boot_url,
+        "persistent": persistent,
     }
 
 
@@ -610,16 +643,22 @@ async def save_setup(body: SetupBody, request: Request):
         candidate["bilibili_web"] = new_web
         candidate["_needs_setup"] = False
 
+        next_generation = getattr(target_app.state, "adapter_generation", 0) + 1
+        next_on_status = _make_status_callback(target_app, target_app.state.core, next_generation)
         # 先构造并校验新适配器，再落盘配置与热切换，避免配置错误破坏现有连接。
         try:
-            new_adapter = _build_adapter(target_app.state.core, target_app.state.mock, candidate)
+            new_adapter = _build_adapter(
+                target_app.state.core, target_app.state.mock, candidate, on_status=next_on_status
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
         await asyncio.to_thread(_persist_config, candidate)
+        candidate["_overlay_token_persistent"] = bool(candidate.get("_config_path"))
         if body.qr_id.strip():
             _prune_qr_sessions(target_app).pop(body.qr_id.strip(), None)
 
+        target_app.state.adapter_generation = next_generation
         old_task = getattr(target_app.state, "adapter_task", None)
         if old_task is not None:
             old_task.cancel()
@@ -629,16 +668,19 @@ async def save_setup(body: SetupBody, request: Request):
                 pass
             except Exception as exc:
                 log.warning("停止旧适配器任务时出现异常（%s），继续启动新适配器", type(exc).__name__)
+        if new_adapter is target_app.state.mock:
+            target_app.state.mock.on_status = next_on_status
         target_app.state.config = candidate
         if body.clear_legacy_uids:
             await target_app.state.core.clear_mismatched_adapter_uids(body.adapter)
-        target_app.state.adapter_task = _start_adapter_task(new_adapter)
+        await target_app.state.core.set_adapter_status(_initial_adapter_status(candidate["adapter"]))
+        target_app.state.adapter_task = _start_adapter_task(new_adapter, target_app, next_generation)
         counts = await target_app.state.core.adapter_uid_counts()
         return _sanitized_setup(candidate, counts)
 
 
-def _start_adapter_task(adapter) -> asyncio.Task:
-    """启动适配器后台任务，并在异常退出时立即记录日志。"""
+def _start_adapter_task(adapter, target_app: FastAPI | None = None, generation: int = 0) -> asyncio.Task:
+    """启动适配器后台任务，并在异常退出时立即记录日志与同步接入状态。"""
     task = asyncio.create_task(adapter.run(), name="live-adapter")
 
     def _on_done(done_task: asyncio.Task):
@@ -646,7 +688,17 @@ def _start_adapter_task(adapter) -> asyncio.Task:
             return
         exc = done_task.exception()
         if exc is not None:
-            log.error("B站适配器后台任务异常退出（%s）：%s", type(exc).__name__, exc)
+            detail = describe_adapter_error(exc)
+            log.error("B站适配器后台任务异常退出（%s）：%s", type(exc).__name__, detail)
+            if target_app is not None and getattr(target_app.state, "adapter_generation", 0) == generation:
+                core = getattr(target_app.state, "core", None)
+                if core is not None:
+                    asyncio.create_task(core.set_adapter_status({
+                        "state": "error",
+                        "label": "B站接入异常停止",
+                        "detail": detail,
+                        "updated_at": int(time.time() * 1000),
+                    }))
 
     task.add_done_callback(_on_done)
     return task

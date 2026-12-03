@@ -1,0 +1,120 @@
+// Frontend regression check for snapshot monotonic ordering (revision, live_seq): node tests/test_common_js.cjs
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const path = require('path');
+
+const code = fs.readFileSync(path.join(__dirname, '../static/common.js'), 'utf8');
+
+async function main() {
+  let mountedHook = null;
+  let unmountedHook = null;
+  let sockets = [];
+  let pendingFetch = null;
+
+  class MockWebSocket {
+    constructor(url) {
+      this.url = String(url);
+      this.sent = [];
+      sockets.push(this);
+    }
+    send(msg) { this.sent.push(msg); }
+    close() { if (this.onclose) this.onclose({}); }
+  }
+
+  const context = {
+    URL,
+    URLSearchParams,
+    AbortController,
+    crypto: { randomUUID: () => '11111111-1111-1111-1111-111111111111' },
+    window: null,
+    location: { href: 'http://127.0.0.1:8000/admin?token=test-tok', search: '?token=test-tok', protocol: 'http:' },
+    WebSocket: MockWebSocket,
+    fetch: () => new Promise((resolve) => { pendingFetch = resolve; }),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Vue: {
+      ref: (val) => ({ value: val }),
+      onMounted: (fn) => { mountedHook = fn; },
+      onUnmounted: (fn) => { unmountedHook = fn; },
+    },
+  };
+  context.window = context;
+
+  vm.runInNewContext(code, context);
+  assert(context.window.LiveQueue && typeof context.window.LiveQueue.useQueue === 'function');
+
+  const q = context.window.LiveQueue.useQueue({ httpFallback: true });
+  mountedHook();
+
+  // 1) Start a slow HTTP refresh (returns live_seq=1, reconnecting), then WS pushes live_seq=2 (connected)
+  const refreshPromise = q.refresh();
+  const ws = sockets[0];
+  assert(ws, 'WebSocket should be opened on mount');
+  ws.onopen();
+  ws.onmessage({
+    data: JSON.stringify({
+      type: 'snapshot',
+      data: {
+        instance_id: 'inst-1',
+        revision: 3,
+        live_seq: 2,
+        adapter_status: { state: 'connected', label: '已连接（官方开放平台）', detail: '' },
+        serving: null, main: [], hold: [],
+      },
+    }),
+  });
+  assert.equal(q.snapshot.value.live_seq, 2);
+  assert.equal(q.snapshot.value.adapter_status.state, 'connected');
+
+  // Late HTTP response arrives with same revision=3 but older live_seq=1: MUST NOT overwrite WS state
+  pendingFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      instance_id: 'inst-1',
+      revision: 3,
+      live_seq: 1,
+      adapter_status: { state: 'reconnecting', label: 'B站连接断开 · 重连中', detail: 'stale' },
+      serving: null, main: [], hold: [],
+    }),
+  });
+  await refreshPromise;
+  assert.equal(q.snapshot.value.live_seq, 2);
+  assert.equal(q.snapshot.value.adapter_status.state, 'connected');
+
+  // 2) Same (revision, live_seq) is accepted idempotently without regression
+  assert.equal(q.apply({
+    instance_id: 'inst-1',
+    revision: 3,
+    live_seq: 2,
+    adapter_status: { state: 'connected' },
+  }, false), true);
+
+  // 3) Greater live_seq at same revision updates snapshot (e.g., mod failure feedback or status update)
+  assert.equal(q.apply({
+    instance_id: 'inst-1',
+    revision: 3,
+    live_seq: 3,
+    adapter_status: { state: 'reconnecting', label: 'B站连接断开 · 重连中' },
+    last_mod_action: { text: '未执行', ok: false, at: 123, seq: 9 },
+  }, true), true);
+  assert.equal(q.snapshot.value.live_seq, 3);
+  assert.equal(q.snapshot.value.last_mod_action.ok, false);
+
+  // 4) Older revision with higher fake live_seq still rejected; newer revision always accepted
+  assert.equal(q.apply({ instance_id: 'inst-1', revision: 2, live_seq: 99 }, true), false);
+  assert.equal(q.snapshot.value.revision, 3);
+  assert.equal(q.apply({ instance_id: 'inst-1', revision: 4, live_seq: 4 }, true), true);
+  assert.equal(q.snapshot.value.revision, 4);
+
+  if (unmountedHook) unmountedHook();
+  console.log('PASS: common.js monotonic (revision, live_seq) rejects stale HTTP snapshots');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
