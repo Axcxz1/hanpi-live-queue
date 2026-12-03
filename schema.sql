@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS app_state (
     priority_gift_names TEXT NOT NULL DEFAULT '[]',
     blind_box_mode TEXT NOT NULL DEFAULT 'cost' CHECK (blind_box_mode IN ('cost', 'output')),
     allow_free_hold INTEGER NOT NULL DEFAULT 1 CHECK (allow_free_hold IN (0, 1)),
+    dm_control_enabled INTEGER NOT NULL DEFAULT 0 CHECK (dm_control_enabled IN (0, 1)),
+    dm_control_uids TEXT NOT NULL DEFAULT '[]',
     announcement TEXT NOT NULL DEFAULT '',
     hold_title TEXT NOT NULL DEFAULT '过号保留区',
     overlay_font_size INTEGER NOT NULL DEFAULT 23 CHECK (overlay_font_size BETWEEN 12 AND 48),

@@ -14,6 +14,7 @@ class MockAdapter(BaseAdapter):
         paid: bool = False, amount: str = "0",
         fans_medal_level: int = 0, fans_medal_wearing: bool = False,
         gift_name: str = "", blind_gift_name: str = "", blind_output_amount: str = "",
+        is_moderator: bool = False,
     ) -> dict:
         resolved_guard = guard_level if guard_level in (1, 2, 3) else (3 if kind == "guard" else 0)
         blind_out = yuan_to_milli(blind_output_amount) if str(blind_output_amount).strip() else None
@@ -27,4 +28,5 @@ class MockAdapter(BaseAdapter):
             gift_name=gift_name.strip()[:128],
             blind_gift_name=blind_gift_name.strip()[:128],
             blind_output_milli=blind_out,
+            is_moderator=is_moderator,
         ))

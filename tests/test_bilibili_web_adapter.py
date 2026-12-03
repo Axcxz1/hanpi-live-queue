@@ -464,3 +464,21 @@ def test_web_adapter_parses_send_gift_v2_protobuf_batch_and_blind_box(web_adapte
         web_adapter.normalize_many({"cmd": "SEND_GIFT_V2", "data": {"pb": "not-valid-b64!!!"}})
     with pytest.raises(ValueError, match="Protobuf"):
         web_adapter.normalize_many({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(b"\x52\x10abc").decode()}})
+
+
+def test_web_danmu_identifies_room_admin_and_anchor(web_adapter):
+    web_adapter.anchor_uid = 999888
+    # 房管 (info[2][2] == 1)
+    mod_msg = {"cmd": "DANMU_MSG", "info": [[0, 1, 25, 0, 1], "过号 2", [12345, "房管大大", 1], [], [], [], [], 0]}
+    ev = web_adapter.normalize(mod_msg)
+    assert ev is not None and ev.is_moderator is True
+
+    # 主播本人 (uid == anchor_uid 即使 info[2][2]==0)
+    anchor_msg = {"cmd": "DANMU_MSG", "info": [[0, 1, 25, 0, 1], "下一位", [999888, "主播", 0], [], [], [], [], 0]}
+    ev2 = web_adapter.normalize(anchor_msg)
+    assert ev2 is not None and ev2.is_moderator is True
+
+    # 普通观众
+    normal_msg = {"cmd": "DANMU_MSG", "info": [[0, 1, 25, 0, 1], "下一位", [77777, "水友", 0], [], [], [], [], 0]}
+    ev3 = web_adapter.normalize(normal_msg)
+    assert ev3 is not None and ev3.is_moderator is False

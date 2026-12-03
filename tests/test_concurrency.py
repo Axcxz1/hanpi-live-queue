@@ -2286,3 +2286,84 @@ async def test_mismatched_adapter_uid_counts_and_selective_cleanup(tmp_path):
         assert snap2["serving"] is not None and snap2["serving"]["uid"] == "custom_vip_1"
     finally:
         await c.close()
+
+
+@pytest.mark.asyncio
+async def test_moderator_danmaku_control_authorization_and_commands(tmp_path):
+    path = tmp_path / "mod_ctrl.db"
+    c = QueueCore(path, {"min_gift_price": 5})
+    await c.open()
+    try:
+        # 默认关闭：即使房管发「下一位」「过号」也不生效
+        await c.handle_event(event("u1", text="排队"))
+        await c.handle_event(event("u2", text="排队"))
+        await act(c, "next")
+        assert (await c.snapshot())["serving"]["uid"] == "u1"
+
+        res_off = await c.handle_event(event("mod1", text="过号", is_moderator=True))
+        assert res_off["snapshot"]["serving"]["uid"] == "u1"
+        assert res_off["snapshot"]["rules"]["dm_control_enabled"] is False
+
+        # 开启开关并配置一个白名单 UID：普通观众发控制指令依然被安全忽略
+        await act(c, "rules", dm_control_enabled=True, dm_control_uids=["extra_mod"])
+        await c.handle_event(event("normal_viewer", text="过号", is_moderator=False))
+        await c.handle_event(event("normal_viewer", text="踢出 2", is_moderator=False))
+        assert (await c.snapshot())["serving"]["uid"] == "u1"
+        assert [r["uid"] for r in (await c.snapshot())["main"]] == ["u2"]
+
+        # 房管发「过号」：把正在服务的 u1 移入过号保留区，并自动推进 u2 到服务位
+        res_hold = await c.handle_event(event("mod1", text="过号", is_moderator=True))
+        snap = res_hold["snapshot"]
+        assert snap["serving"]["uid"] == "u2"
+        assert [r["uid"] for r in snap["hold"]] == ["u1"]
+        assert "过号保留" in snap["last_mod_action"]["text"]
+
+        # 白名单成员发「恢复 1」：把保1 u1 恢复到等待区最前
+        await c.handle_event(event("u3", text="排队"))
+        res_res = await c.handle_event(event("extra_mod", text="恢复 1", is_moderator=False))
+        assert [r["uid"] for r in res_res["snapshot"]["main"]] == ["u1", "u3"]
+
+        # 房管发「置顶 u3」按昵称置顶
+        res_top = await c.handle_event(event("mod1", text="置顶 u3", is_moderator=True))
+        assert [r["uid"] for r in res_top["snapshot"]["main"]] == ["u1", "u3"]  # u1 在恢复优先区，u3 在手动置顶区
+
+        # 房管发「下一位」推进到 u1
+        res_next = await c.handle_event(event("mod1", text="下一位", is_moderator=True))
+        assert res_next["snapshot"]["serving"]["uid"] == "u1"
+
+        # 房管发「踢出 u3」移出排队；「暂停排队」/「恢复排队」切换接单
+        await c.handle_event(event("mod1", text="踢出 u3", is_moderator=True))
+        assert (await c.snapshot())["main"] == []
+        await c.handle_event(event("mod1", text="暂停排队", is_moderator=True))
+        assert (await c.snapshot())["accepting"] is False
+        await c.handle_event(event("mod1", text="恢复排队", is_moderator=True))
+        assert (await c.snapshot())["accepting"] is True
+    finally:
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_overlay_link_includes_local_boot_url(tmp_path, monkeypatch):
+    import json, httpx
+    cfg = {
+        "host": "127.0.0.1", "port": 8020,
+        "database_path": str(tmp_path / "ov_boot.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+    }
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(tmp_path / "cfg.json"))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
+    import app as app_mod
+    test_app = app_mod.app
+    async with test_app.router.lifespan_context(test_app):
+        transport = httpx.ASGITransport(app=test_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8020") as client:
+            r = await client.get("/api/admin/overlay-link", headers={"Authorization": f"Bearer {cfg['admin_token']}"})
+            assert r.status_code == 200
+            data = r.json()
+            assert data["url"].startswith("http://127.0.0.1:8020/overlay?")
+            assert data["boot_url"].startswith("file:///")
+            assert "overlay-boot.html?" in data["boot_url"]
+            assert "port=8020" in data["boot_url"]
+            assert "token=overlay-secret-token-123456" in data["boot_url"]

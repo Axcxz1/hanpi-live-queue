@@ -396,6 +396,13 @@
             </div>
             <label class="rule-check space-top"><input type="checkbox" v-model="rulesDraft.allow_free_hold" @change="rulesDirty = true"> 允许普通粉丝移入保留区（不限制身份）</label>
             <p class="hint">关闭后仅限大航海或礼物插队用户移入保留区；保留区标题可直接在右侧保留区点“改名”自定义。</p>
+            <label class="rule-check space-top"><input type="checkbox" v-model="rulesDraft.dm_control_enabled" @change="rulesDirty = true"> 允许房管与主播通过弹幕控制排队</label>
+            <div v-if="rulesDraft.dm_control_enabled" class="rule-sub">
+              <p class="hint">支持指令：<code>下一位</code> / <code>完成</code>、<code>过号</code>（默认过号服务位，或 <code>过号 2</code> / <code>过号 昵称</code>）、<code>恢复 1</code>、<code>置顶 2</code>、<code>踢出 2</code>、<code>暂停排队</code> / <code>恢复排队</code>。普通观众发送会自动忽略。</p>
+              <label class="space-top">额外授权控制 UID（可选，逗号或换行分隔，适配开放平台指定控制员）
+                <textarea v-model="rulesDraft.dm_control_uids_text" @input="rulesDirty = true" rows="2" placeholder="一般无需填写；开放平台需指定主播或房管 open_id 时可填入"></textarea>
+              </label>
+            </div>
             <button class="primary space-top" style="width:100%" type="submit" :disabled="disabled">保存排队与插队规则</button>
           </form>
         </details>
@@ -435,7 +442,8 @@
         <span class="status" :class="{ live: connected }">{{ shutDown ? '服务已关闭' : (connected ? '实时连接中' : (httpAvailable ? '实时连接中断 · 定时同步中' : '连接中 · 3 秒自动重连')) }}</span>
         <button @click="openSetup" :disabled="shutDown">接入设置 · {{ adapterLabel(setupState.adapter) }}</button>
         <button @click="togglePreview" :disabled="loadingPreview || shutDown">{{ showPreview ? '收起 OBS 预览' : 'OBS 实时预览' }}</button>
-        <button class="primary" @click="copyOverlay" :disabled="copying || shutDown">{{ copying ? '正在复制…' : '一键复制 OBS 展示页完整链接' }}</button>
+        <button class="primary" @click="copyOverlay('boot')" :disabled="copying || shutDown">{{ copying ? '正在复制…' : '复制防白屏本地链接（先开直播姬用）' }}</button>
+        <button @click="copyOverlay('url')" :disabled="copying || shutDown">复制常规网页链接</button>
         <button class="danger" @click="shutdownServer" :disabled="shuttingDown || shutDown">{{ shutDown ? '已关闭' : (shuttingDown ? '关闭中…' : '关闭排队机') }}</button>
       </div>
     </header>
@@ -782,7 +790,7 @@
         <label>原盲盒名（可选）<input v-model="sim.blind_gift_name" maxlength="128" placeholder="如：心动盲盒"></label>
         <label>盲盒开出价值（元，可选）<input v-model="sim.blind_output_amount" type="number" min="0" step="0.001" placeholder="留空表示非盲盒"></label>
       </div>
-      <div class="actions space-top"><label><input v-model="sim.fans_medal_wearing" type="checkbox"> 佩戴/点亮本房灯牌</label><label><input v-model="sim.paid" type="checkbox"> 付费礼物</label></div>
+      <div class="actions space-top"><label><input v-model="sim.fans_medal_wearing" type="checkbox"> 佩戴/点亮本房灯牌</label><label><input v-model="sim.paid" type="checkbox"> 付费礼物</label><label><input v-model="sim.is_moderator" type="checkbox"> 房管身份</label></div>
       <div class="actions space-top"><button :disabled="disabled" @click="simulate('danmaku')">发送模拟弹幕</button><button :disabled="disabled" @click="simulate('gift')">发送模拟礼物</button><button :disabled="disabled" @click="simulate('super_chat')">发送模拟 SC</button><button class="primary" :disabled="disabled" @click="simulate('guard')">模拟新上舰 / 续费</button></div>
       <p class="hint">上舰按输入总金额与大航海等级计入；SC 金额计入付费累计且当前无备注时自动填备注；弹幕填“取消排队”或“退队”可模拟自助退队。模拟事件会真实修改当前数据库。</p>
     </details>
@@ -825,6 +833,7 @@
           overlay_opacity: 90,
         });
         const searchQuery = ref('');
+        let lastSeenModAt = 0, lastModInitialized = false;
         const searchTerm = computed(() => searchQuery.value.trim().toLowerCase());
         const matchesSearch = entry => {
           const term = searchTerm.value;
@@ -1074,7 +1083,7 @@
         const add = reactive({ uid: '', nickname: '', note: '', guard_level: 0, amount: '0' });
         const paymentDialog = ref(null), paymentEdit = ref(null);
         const sim = reactive({ uid: '10001', nickname: '测试观众', text: '排队 测试备注', amount: '5',
-          guard_level: 0, fans_medal_level: 0, fans_medal_wearing: false, paid: true,
+          guard_level: 0, fans_medal_level: 0, fans_medal_wearing: false, paid: true, is_moderator: false,
           gift_name: '', blind_gift_name: '', blind_output_amount: '' });
         const rulesDirty = ref(false);
         const rulesDraft = reactive({
@@ -1093,6 +1102,8 @@
           priority_gift_names_text: '',
           blind_box_mode: 'cost',
           allow_free_hold: true,
+          dm_control_enabled: false,
+          dm_control_uids_text: '',
         });
         function onToggleMedal() {
           rulesDirty.value = true;
@@ -1110,6 +1121,11 @@
           const lv = rulesDraft.require_medal && rulesDraft.medal_level_enabled
             ? Math.max(1, Math.min(200, Math.trunc(Number(rulesDraft.min_medal_level) || 1)))
             : 0;
+          const modUids = String(rulesDraft.dm_control_uids_text || '')
+            .split(/[,，\n\r]+/)
+            .map(item => item.trim())
+            .filter(Boolean)
+            .slice(0, 100);
           const payload = {
             require_follow: Boolean(rulesDraft.require_follow),
             require_medal: Boolean(rulesDraft.require_medal),
@@ -1125,6 +1141,8 @@
             priority_gift_names: names,
             blind_box_mode: rulesDraft.blind_box_mode === 'output' ? 'output' : 'cost',
             allow_free_hold: Boolean(rulesDraft.allow_free_hold),
+            dm_control_enabled: Boolean(rulesDraft.dm_control_enabled),
+            dm_control_uids: modUids,
           };
           if (await run('rules', payload)) {
             rulesDirty.value = false;
@@ -1166,7 +1184,17 @@
             rulesDraft.priority_gift_names_text = Array.isArray(r.priority_gift_names) ? r.priority_gift_names.join(', ') : '';
             rulesDraft.blind_box_mode = r.blind_box_mode === 'output' ? 'output' : 'cost';
             rulesDraft.allow_free_hold = r.allow_free_hold !== false;
+            rulesDraft.dm_control_enabled = Boolean(r.dm_control_enabled);
+            rulesDraft.dm_control_uids_text = Array.isArray(r.dm_control_uids) ? r.dm_control_uids.join(', ') : '';
           }
+          if (value.last_mod_action && value.last_mod_action.at && value.last_mod_action.at !== lastSeenModAt) {
+            lastSeenModAt = value.last_mod_action.at;
+            if (lastModInitialized) {
+              error.value = '';
+              notice.value = value.last_mod_action.text || '';
+            }
+          }
+          lastModInitialized = true;
           const allEntries = [value.serving, ...value.main, ...value.hold].filter(Boolean);
           const active = new Set(allEntries.map(entry => String(entry.cycle_id)));
           for (const entry of allEntries) {
@@ -1337,34 +1365,38 @@
           const gl = Number(sim.guard_level) || 0;
           const medal = Math.max(0, Math.min(200, Math.trunc(Number(sim.fans_medal_level) || 0)));
           return perform(() => queue.simulate({ kind, uid: sim.uid.trim(), nickname: sim.nickname.trim(),
-            text: sim.text, guard_level: gl, paid: sim.paid,
+            text: sim.text, guard_level: gl, paid: sim.paid, is_moderator: Boolean(sim.is_moderator),
             fans_medal_level: medal, fans_medal_wearing: Boolean(sim.fans_medal_wearing),
             gift_name: String(sim.gift_name || '').trim(),
             blind_gift_name: String(sim.blind_gift_name || '').trim(),
             blind_output_amount: String(sim.blind_output_amount ?? '').trim(),
             amount: String(sim.amount) }), '模拟事件已处理');
         }
-        async function fetchOverlayLink() {
+        async function fetchOverlayLink(mode = 'url') {
           const result = await LiveQueue.request('/api/admin/overlay-link');
-          overlayUrl.value = result.url;
-          const parsed = new URL(result.url, location.href);
+          const httpUrl = result.url;
+          const parsed = new URL(httpUrl, location.href);
           previewUrl.value = parsed.pathname + parsed.search;
-          return result.url;
+          overlayUrl.value = (mode === 'boot' && result.boot_url) ? result.boot_url : httpUrl;
+          return overlayUrl.value;
         }
         async function togglePreview() {
           if (showPreview.value) { showPreview.value = false; return; }
           loadingPreview.value = true; error.value = '';
           try {
-            if (!previewUrl.value) await fetchOverlayLink();
+            if (!previewUrl.value) await fetchOverlayLink('url');
             showPreview.value = true;
           } catch (failure) { error.value = failure.message; }
           finally { loadingPreview.value = false; }
         }
-        async function copyOverlay() {
+        async function copyOverlay(mode = 'url') {
           copying.value = true; error.value = ''; notice.value = '';
           try {
-            const url = await fetchOverlayLink();
-            notice.value = await LiveQueue.copyText(url) ? 'OBS 展示链接已复制，可直接粘贴到浏览器源'
+            const url = await fetchOverlayLink(mode);
+            const tip = mode === 'boot'
+              ? '防白屏本地链接已复制：先开直播姬/OBS再开排队机也能自动加载显示'
+              : 'OBS 常规网页链接已复制，可直接粘贴到浏览器源';
+            notice.value = await LiveQueue.copyText(url) ? tip
               : '浏览器未允许自动复制，请选中上方完整链接手动复制';
           } catch (failure) { error.value = failure.message; }
           finally { copying.value = false; }

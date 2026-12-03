@@ -67,6 +67,34 @@ def parse_cancel_command(text: str) -> bool:
     return bool(re.fullmatch(r"(?:取消排队|退队)[ \t\u3000]*", text))
 
 
+def parse_mod_command(text: str) -> tuple[str, str] | None:
+    """解析房管/主播弹幕控制指令（精准匹配，避免日常聊天误触发）。"""
+    clean = text.strip()
+    if not clean:
+        return None
+    if clean in ("下一位", "完成", "开始下一位"):
+        return "next", ""
+    if clean == "暂停排队":
+        return "pause", ""
+    if clean == "恢复排队":
+        return "resume", ""
+    if clean in ("过号", "移入保留"):
+        return "hold", ""
+    for prefix, op in (
+        ("过号", "hold"),
+        ("移入保留", "hold"),
+        ("恢复", "restore"),
+        ("捞", "restore"),
+        ("置顶", "top"),
+        ("踢出", "delete"),
+        ("移除", "delete"),
+    ):
+        match = re.fullmatch(rf"{prefix}[ \t\u3000]+(\S[\s\S]*)", clean)
+        if match:
+            return op, match.group(1).strip()
+    return None
+
+
 @dataclass(frozen=True)
 class Event:
     kind: Literal["danmaku", "gift", "guard", "super_chat"]
@@ -83,6 +111,7 @@ class Event:
     gift_name: str = ""
     blind_gift_name: str = ""
     blind_output_milli: int | None = None
+    is_moderator: bool = False
 
     def __post_init__(self):
         if self.kind not in ("danmaku", "gift", "guard", "super_chat"):
@@ -107,6 +136,8 @@ class Event:
             raise ValueError("fans_medal_level 必须是非负整数")
         if type(self.fans_medal_wearing) is not bool:
             raise ValueError("fans_medal_wearing 必须是布尔值")
+        if type(self.is_moderator) is not bool:
+            raise ValueError("is_moderator 必须是布尔值")
         for gfield in ("gift_name", "blind_gift_name"):
             gval = getattr(self, gfield)
             if not isinstance(gval, str) or len(gval) > 128:

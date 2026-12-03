@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <title>直播排队 · 自动连接</title>
+  <style>
+    html, body { margin: 0; background: transparent !important; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var portNum = parseInt(params.get("port") || "8000", 10);
+      var port = (portNum >= 1 && portNum <= 65535) ? String(portNum) : "8000";
+      var query = new URLSearchParams();
+      if (params.get("token")) query.set("token", params.get("token"));
+      if (params.get("v")) query.set("v", params.get("v"));
+      var origin = "http" + "://127.0.0.1:" + port;
+      var target = origin + "/overlay" + (query.toString() ? "?" + query.toString() : "");
+      var checking = false;
+      function probe() {
+        if (checking) return;
+        checking = true;
+        var img = new Image();
+        var done = false;
+        var finish = function (ok) {
+          if (done) return;
+          done = true;
+          checking = false;
+          if (ok) window.location.replace(target);
+        };
+        img.onload = function () { finish(true); };
+        img.onerror = function () { finish(false); };
+        setTimeout(function () { finish(false); }, 1200);
+        img.src = origin + "/static/author-avatar.jpg?_=" + Date.now();
+      }
+      probe();
+      setInterval(probe, 1500);
+    })();
+  </script>
+</body>
+</html>

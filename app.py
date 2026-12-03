@@ -56,6 +56,8 @@ class ActionBody(BaseModel):
     priority_gift_names: list[str] | None = Field(default=None, max_length=50)
     blind_box_mode: Literal["cost", "output"] | None = None
     allow_free_hold: bool | None = None
+    dm_control_enabled: bool | None = None
+    dm_control_uids: list[str] | None = Field(default=None, max_length=100)
     cycle_id: int | None = Field(default=None, ge=1)
     expected_revision: int | None = Field(default=None, ge=0)
     expected_updated_at: int | None = Field(default=None, ge=0)
@@ -109,6 +111,7 @@ class SimulateBody(BaseModel):
     gift_name: str = Field(default="", max_length=128)
     blind_gift_name: str = Field(default="", max_length=128)
     blind_output_amount: str = Field(default="", max_length=32)
+    is_moderator: bool = False
 
     @model_validator(mode="after")
     def normalize_uid(self):
@@ -473,9 +476,16 @@ async def overlay_link(request: Request):
     config = request.app.state.config
     base = config.get("public_base_url") or str(request.base_url)
     version = str((ROOT / "static" / "overlay.html").stat().st_mtime_ns)
-    return {"url": base.rstrip("/") + "/overlay?" + urlencode({
-        "token": config["overlay_token"], "v": version,
-    })}
+    port = int(config.get("port", 8000))
+    boot_uri = (ROOT / "static" / "overlay-boot.html").resolve().as_uri()
+    return {
+        "url": base.rstrip("/") + "/overlay?" + urlencode({
+            "token": config["overlay_token"], "v": version,
+        }),
+        "boot_url": boot_uri + "?" + urlencode({
+            "port": port, "token": config["overlay_token"], "v": version,
+        }),
+    }
 
 
 @app.post("/api/admin/actions", dependencies=[Depends(require_admin)])

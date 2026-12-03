@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 from adapters.base import (
-    Event, MAX_MILLI, format_yuan, parse_cancel_command, parse_queue_command, yuan_to_milli,
+    Event, MAX_MILLI, format_yuan, parse_cancel_command, parse_mod_command,
+    parse_queue_command, yuan_to_milli,
 )
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ class QueueCore:
         self.subscribers: set[asyncio.Queue] = set()
         self._undo_cache: tuple[str, dict] | None = None
         self._last_prune_ms: int = 0
+        self._last_mod_action: dict | None = None
 
     def _acquire_process_lock(self) -> None:
         if self.database == ":memory:":
@@ -138,6 +140,8 @@ class QueueCore:
                     ("priority_gift_names", "TEXT NOT NULL DEFAULT '[]'"),
                     ("blind_box_mode", "TEXT NOT NULL DEFAULT 'cost'"),
                     ("allow_free_hold", "INTEGER NOT NULL DEFAULT 1"),
+                    ("dm_control_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                    ("dm_control_uids", "TEXT NOT NULL DEFAULT '[]'"),
                     ("hold_title", "TEXT NOT NULL DEFAULT '过号保留区'"),
                     ("overlay_font_size", "INTEGER NOT NULL DEFAULT 23"),
                     ("overlay_name_font_size", "INTEGER NOT NULL DEFAULT 23"),
@@ -370,7 +374,7 @@ class QueueCore:
         return self.threshold if val is None else val
 
     @staticmethod
-    def _parse_gift_names(raw) -> list[str]:
+    def _parse_string_list(raw, *, max_items: int = 50, max_len: int = 64, case_insensitive: bool = True) -> list[str]:
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)
@@ -384,15 +388,23 @@ class QueueCore:
             if not isinstance(item, str):
                 continue
             cleaned = item.strip()
-            if not cleaned or len(cleaned) > 64:
+            if not cleaned or len(cleaned) > max_len:
                 continue
-            key = cleaned.lower()
+            key = cleaned.lower() if case_insensitive else cleaned
             if key not in seen:
                 seen.add(key)
                 result.append(cleaned)
-            if len(result) >= 50:
+            if len(result) >= max_items:
                 break
         return result
+
+    @classmethod
+    def _parse_gift_names(cls, raw) -> list[str]:
+        return cls._parse_string_list(raw, max_items=50, max_len=64, case_insensitive=True)
+
+    @classmethod
+    def _parse_uid_list(cls, raw) -> list[str]:
+        return cls._parse_string_list(raw, max_items=100, max_len=128, case_insensitive=False)
 
     def _is_gift_name_priority_hit(self, state, event: Event) -> bool:
         if not state["gift_priority_enabled"] or not state["gift_name_enabled"] or event.kind != "gift":
@@ -661,7 +673,15 @@ class QueueCore:
             self._insert(row["uid"], row["nickname"])
         return bool(rows)
 
-    def _apply_event(self, event: Event, command, is_cancel: bool = False):
+    def _apply_event(self, event: Event, command, is_cancel: bool = False, mod_command=None):
+        if event.kind == "danmaku" and mod_command is not None:
+            st = self._state()
+            if not st["dm_control_enabled"]:
+                return False
+            allowed_uids = set(self._parse_uid_list(st["dm_control_uids"]))
+            if not event.is_moderator and event.uid not in allowed_uids:
+                return False
+            return self._apply_mod_command(event, mod_command[0], mod_command[1])
         entry = self._entry(event.uid)
         if event.kind == "danmaku":
             if is_cancel:
@@ -777,6 +797,134 @@ class QueueCore:
             """, (now, now, head["id"]))
             return True
         return False
+
+    def _next_serving(self) -> tuple[bool, sqlite3.Row | None]:
+        """结束当前服务位（若有）并按当前排序推进下一位。"""
+        current = self.db.execute(
+            "SELECT * FROM queue_entries WHERE location='serving'"
+        ).fetchone()
+        if current:
+            self.db.execute("DELETE FROM queue_entries WHERE id=?", (current["id"],))
+        promoted = self._promote()
+        return (bool(current) or promoted), current
+
+    def _apply_entry_op(self, kind: str, entry) -> None:
+        now, seq = self._tick()
+        if kind == "delete":
+            if entry["location"] == "serving":
+                raise QueueError("服务位请使用完成或暂离操作")
+            self.db.execute("DELETE FROM queue_entries WHERE id=?", (entry["id"],))
+        elif kind == "top":
+            if entry["location"] != "main":
+                raise QueueError("只能置顶等待用户")
+            if entry["restore_seq"] is not None:
+                raise QueueError("该用户已在恢复优先区，保留恢复顺序")
+            self.db.execute(
+                "UPDATE queue_entries SET manual_top_seq=?,updated_at=? WHERE id=?",
+                (seq, now, entry["id"]),
+            )
+        elif kind == "hold":
+            st = self._state()
+            if entry["location"] not in ("main", "serving"):
+                raise QueueError("只能将服务或等待中的用户移入保留区")
+            if not st["allow_free_hold"] and entry["tier"] == "free":
+                raise QueueError("只能将服务或等待中的付费用户移入保留区")
+            self.db.execute("""
+                UPDATE queue_entries SET location='hold',served_at=NULL,hold_at=?,hold_seq=?,
+                    restored_at=NULL,restore_seq=NULL,manual_top_seq=NULL,updated_at=?
+                WHERE id=?
+            """, (now, seq, now, entry["id"]))
+            if entry["location"] == "serving":
+                self._promote()
+        elif kind == "restore":
+            if entry["location"] != "hold":
+                raise QueueError("该用户不在保留区")
+            self.db.execute("""
+                UPDATE queue_entries SET location='main',hold_at=NULL,hold_seq=NULL,
+                    restored_at=?,restore_seq=?,manual_top_seq=NULL,updated_at=? WHERE id=?
+            """, (now, seq, now, entry["id"]))
+        else:
+            raise QueueError("未知管理操作", 422)
+
+    def _resolve_mod_target(self, op: str, arg: str):
+        rows = self.db.execute("SELECT * FROM queue_entries").fetchall()
+        serving = next((r for r in rows if r["location"] == "serving"), None)
+        main_rows = sorted((r for r in rows if r["location"] == "main"), key=self._sort_key)
+        hold_rows = sorted(
+            (r for r in rows if r["location"] == "hold"),
+            key=lambda r: (r["hold_at"], r["hold_seq"], r["id"]),
+        )
+        target_str = arg.strip()
+        if op == "hold":
+            if not target_str:
+                return serving
+            if target_str.isdigit():
+                pos = int(target_str)
+                if pos == 1 and serving is not None:
+                    return serving
+                idx = pos - (2 if serving is not None else 1)
+                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+            pool = ([serving] if serving else []) + main_rows
+        elif op == "restore":
+            num_text = target_str[1:] if target_str.startswith("保") else target_str
+            if num_text.isdigit():
+                idx = int(num_text) - 1
+                return hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+            pool = hold_rows
+        elif op == "top":
+            if target_str.isdigit():
+                idx = int(target_str) - (2 if serving is not None else 1)
+                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+            pool = main_rows
+        elif op == "delete":
+            if target_str.startswith("保") and target_str[1:].isdigit():
+                idx = int(target_str[1:]) - 1
+                return hold_rows[idx] if 0 <= idx < len(hold_rows) else None
+            if target_str.isdigit():
+                idx = int(target_str) - (2 if serving is not None else 1)
+                return main_rows[idx] if 0 <= idx < len(main_rows) else None
+            pool = main_rows + hold_rows
+        else:
+            return None
+        key = target_str.lower()
+        exact = [r for r in pool if (r["nickname"] or "").strip().lower() == key]
+        return exact[0] if len(exact) == 1 else None
+
+    def _apply_mod_command(self, event: Event, op: str, arg: str) -> bool:
+        now, _ = self._tick()
+        actor = self._nickname(event.nickname, event.uid)
+        try:
+            if op == "next":
+                changed, _ = self._next_serving()
+                if changed:
+                    self._last_mod_action = {"text": f"房管 {actor} 弹幕执行：下一位", "at": now}
+                return changed
+            if op in ("pause", "resume"):
+                val = 0 if op == "pause" else 1
+                changed = val != self._state()["accepting"]
+                self.db.execute("UPDATE app_state SET accepting=? WHERE id=1", (val,))
+                if val:
+                    changed = self._drain_pending() or changed
+                if changed:
+                    label = "暂停排队" if op == "pause" else "恢复排队"
+                    self._last_mod_action = {"text": f"房管 {actor} 弹幕执行：{label}", "at": now}
+                return changed
+            target = self._resolve_mod_target(op, arg)
+            if target is None:
+                return False
+            self._apply_entry_op(op, target)
+            op_label = {"hold": "过号保留", "restore": "恢复优先", "top": "置顶", "delete": "移除"}[op]
+            self._last_mod_action = {
+                "text": f"房管 {actor} 弹幕执行：{op_label}「{target['nickname']}」",
+                "at": now,
+            }
+            return True
+        except QueueError as exc:
+            self._last_mod_action = {
+                "text": f"房管 {actor} 弹幕「{event.text.strip()[:24]}」未执行：{exc}",
+                "at": now,
+            }
+            return False
 
     def _apply_action(self, action: dict):
         kind = action["action"]
@@ -924,6 +1072,11 @@ class QueueCore:
             if bbm not in ("cost", "output"):
                 raise QueueError("blind_box_mode 只能为 cost 或 output", 422)
             afh = int(bool(st["allow_free_hold"] if action.get("allow_free_hold") is None else action["allow_free_hold"]))
+            dm_en = int(bool(st["dm_control_enabled"] if action.get("dm_control_enabled") is None else action["dm_control_enabled"]))
+            if action.get("dm_control_uids") is not None:
+                dm_uids_json = json.dumps(self._parse_uid_list(action["dm_control_uids"]), ensure_ascii=False)
+            else:
+                dm_uids_json = st["dm_control_uids"]
             derived_req = "guard" if rg else ("medal_wearing" if rmw else ("medal" if rm else "all"))
             updates = {
                 "queue_requirement": derived_req,
@@ -941,6 +1094,8 @@ class QueueCore:
                 "priority_gift_names": names_json,
                 "blind_box_mode": bbm,
                 "allow_free_hold": afh,
+                "dm_control_enabled": dm_en,
+                "dm_control_uids": dm_uids_json,
             }
             changed = any(st[k] != v for k, v in updates.items())
             if changed:
@@ -951,7 +1106,7 @@ class QueueCore:
                         guard_priority_enabled=?, gift_priority_enabled=?, priority_order=?,
                         gift_amount_enabled=?, min_gift_price_milli=?,
                         gift_name_enabled=?, priority_gift_names=?, blind_box_mode=?,
-                        allow_free_hold=?
+                        allow_free_hold=?, dm_control_enabled=?, dm_control_uids=?
                     WHERE id=1
                 """, tuple(updates.values()))
                 self._recompute_gift_tiers()
@@ -967,10 +1122,8 @@ class QueueCore:
             ).fetchone()
             if (current["id"] if current else None) != action.get("cycle_id"):
                 raise QueueError("服务位已变化，请刷新后重试")
-            if current:
-                self.db.execute("DELETE FROM queue_entries WHERE id=?", (current["id"],))
-            promoted = self._promote()
-            return bool(current) or promoted
+            changed, _ = self._next_serving()
+            return changed
 
         entry = self._cycle(action["uid"].strip(), action.get("cycle_id"))
         if kind == "set_payment":
@@ -1009,42 +1162,7 @@ class QueueCore:
             self.db.execute("UPDATE queue_entries SET note=?,updated_at=? WHERE id=?",
                             (note, now, entry["id"]))
             return True
-        now, seq = self._tick()
-        if kind == "delete":
-            if entry["location"] == "serving":
-                raise QueueError("服务位请使用完成或暂离操作")
-            self.db.execute("DELETE FROM queue_entries WHERE id=?", (entry["id"],))
-        elif kind == "top":
-            if entry["location"] != "main":
-                raise QueueError("只能置顶等待用户")
-            if entry["restore_seq"] is not None:
-                raise QueueError("该用户已在恢复优先区，保留恢复顺序")
-            self.db.execute(
-                "UPDATE queue_entries SET manual_top_seq=?,updated_at=? WHERE id=?",
-                (seq, now, entry["id"]),
-            )
-        elif kind == "hold":
-            st = self._state()
-            if entry["location"] not in ("main", "serving"):
-                raise QueueError("只能将服务或等待中的用户移入保留区")
-            if not st["allow_free_hold"] and entry["tier"] == "free":
-                raise QueueError("只能将服务或等待中的付费用户移入保留区")
-            self.db.execute("""
-                UPDATE queue_entries SET location='hold',served_at=NULL,hold_at=?,hold_seq=?,
-                    restored_at=NULL,restore_seq=NULL,manual_top_seq=NULL,updated_at=?
-                WHERE id=?
-            """, (now, seq, now, entry["id"]))
-            if entry["location"] == "serving":
-                self._promote()
-        elif kind == "restore":
-            if entry["location"] != "hold":
-                raise QueueError("该用户不在保留区")
-            self.db.execute("""
-                UPDATE queue_entries SET location='main',hold_at=NULL,hold_seq=NULL,
-                    restored_at=?,restore_seq=?,manual_top_seq=NULL,updated_at=? WHERE id=?
-            """, (now, seq, now, entry["id"]))
-        else:
-            raise QueueError("未知管理操作", 422)
+        self._apply_entry_op(kind, entry)
         return True
 
     def _undo_state(self):
@@ -1058,6 +1176,7 @@ class QueueCore:
                 "guard_priority_enabled", "gift_priority_enabled", "priority_order",
                 "gift_amount_enabled", "min_gift_price_milli",
                 "gift_name_enabled", "priority_gift_names", "blind_box_mode", "allow_free_hold",
+                "dm_control_enabled", "dm_control_uids",
                 "announcement", "hold_title",
                 "overlay_font_size", "overlay_name_font_size", "overlay_badge_font_size",
                 "overlay_stats_font_size", "overlay_announcement_font_size", "overlay_ui_scale",
@@ -1289,7 +1408,10 @@ class QueueCore:
                 "priority_gift_names": self._parse_gift_names(state["priority_gift_names"]),
                 "blind_box_mode": state["blind_box_mode"],
                 "allow_free_hold": bool(state["allow_free_hold"]),
+                "dm_control_enabled": bool(state["dm_control_enabled"]),
+                "dm_control_uids": self._parse_uid_list(state["dm_control_uids"]),
             },
+            "last_mod_action": self._last_mod_action,
             "announcement": state["announcement"],
             "undo": {"available": bool(undo) and not undo_problem,
                      "action": undo["action"] if undo else "", "reason": undo_problem},
@@ -1356,12 +1478,17 @@ class QueueCore:
 
     async def handle_event(self, event: Event) -> dict:
         is_cancel = parse_cancel_command(event.text) if event.kind == "danmaku" else False
+        mod_command = (
+            parse_mod_command(event.text)
+            if (event.kind == "danmaku" and not is_cancel)
+            else None
+        )
         command = (
-            None if (event.kind != "danmaku" or is_cancel)
+            None if (event.kind != "danmaku" or is_cancel or mod_command is not None)
             else parse_queue_command(event.text)
         )
         # 必须在进入锁、事务以及 processed_events 写入之前过滤。
-        if event.kind == "danmaku" and not is_cancel and command is None:
+        if event.kind == "danmaku" and not is_cancel and mod_command is None and command is None:
             if event.text.startswith(("排队", "取消排队", "退队")):
                 log.debug("忽略未匹配的疑似排队弹幕（uid=%s，文本=%r）", event.uid, event.text[:32])
             return {"ignored": True}
@@ -1369,7 +1496,9 @@ class QueueCore:
             return {"ignored": True}
         return await self._execute(
             event.source, event.event_id,
-            lambda: self._apply_event(event, command, is_cancel=is_cancel),
+            lambda: self._apply_event(
+                event, command, is_cancel=is_cancel, mod_command=mod_command
+            ),
         )
 
     async def action(self, action: dict) -> dict:

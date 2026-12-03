@@ -446,3 +446,20 @@ async def test_timeout_reconnects_rotates_links_and_cleans_up_tasks(adapter, mon
     for data in sends:
         operation, body = list(unpack_packets(data))[0]
         assert operation == 7 and json.loads(body)["protover"] == 2
+
+
+def test_open_live_dm_parses_is_admin_and_moderator_commands(adapter):
+    admin_dm = message()
+    admin_dm["data"].update({"msg": "过号", "is_admin": 1, "open_id": "mod-open-1"})
+    ev = adapter.normalize(admin_dm)
+    assert ev is not None and ev.kind == "danmaku"
+    assert ev.is_moderator is True and ev.uid == "mod-open-1"
+
+    normal_next = message()
+    normal_next["data"].update({"msg": "下一位", "is_admin": 0, "open_id": "user-open-1"})
+    ev2 = adapter.normalize(normal_next)
+    assert ev2 is not None and ev2.is_moderator is False
+
+    chat = message()
+    chat["data"].update({"msg": "什么时候下一位呀", "is_admin": 1})
+    assert adapter.normalize(chat) is None

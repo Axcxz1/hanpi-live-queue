@@ -13,7 +13,9 @@ import zlib
 import httpx
 import websockets
 
-from adapters.base import BaseAdapter, Event, parse_cancel_command, parse_queue_command
+from adapters.base import (
+    BaseAdapter, Event, parse_cancel_command, parse_mod_command, parse_queue_command,
+)
 
 log = logging.getLogger(__name__)
 HEADER = struct.Struct(">IHHII")
@@ -159,7 +161,11 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             msg = data.get("msg", "")
             if not isinstance(msg, str):
                 raise ValueError("平台字段 msg 必须是字符串")
-            if parse_queue_command(msg) is None and not parse_cancel_command(msg):
+            if (
+                parse_queue_command(msg) is None
+                and not parse_cancel_command(msg)
+                and parse_mod_command(msg) is None
+            ):
                 return None
         raw_room = data["room_id"]
         if not ((type(raw_room) is int and raw_room > 0) or
@@ -186,10 +192,12 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             wearing = data.get("fans_medal_wearing_status", False)
             if type(wearing) is not bool:
                 raise ValueError("平台字段 fans_medal_wearing_status 必须是布尔值")
+            is_mod = data.get("is_admin") in (1, True)
             return Event(
                 kind="danmaku", text=data["msg"],
                 guard_level=self._guard_level(data.get("guard_level", 0)),
                 fans_medal_level=medal_level, fans_medal_wearing=wearing,
+                is_moderator=is_mod,
                 **common,
             )
         if command == "LIVE_OPEN_PLATFORM_SEND_GIFT":

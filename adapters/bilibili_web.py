@@ -12,7 +12,9 @@ from urllib.parse import quote, urlencode
 import httpx
 import websockets
 
-from adapters.base import BaseAdapter, Event, parse_cancel_command, parse_queue_command
+from adapters.base import (
+    BaseAdapter, Event, parse_cancel_command, parse_mod_command, parse_queue_command,
+)
 from adapters.bilibili import MAX_PACKET, packet, unpack_packets
 
 log = logging.getLogger(__name__)
@@ -480,7 +482,11 @@ class BilibiliWebAdapter(BaseAdapter):
             text = info[1]
             if not isinstance(text, str):
                 raise ValueError("DANMU_MSG 弹幕内容必须是字符串")
-            if parse_queue_command(text) is None and not parse_cancel_command(text):
+            if (
+                parse_queue_command(text) is None
+                and not parse_cancel_command(text)
+                and parse_mod_command(text) is None
+            ):
                 return []
             user_arr = info[2] if isinstance(info[2], list) else []
             uid = user_arr[0] if len(user_arr) > 0 else None
@@ -489,6 +495,8 @@ class BilibiliWebAdapter(BaseAdapter):
                 self._record_anonymous_queue()
                 return []
             uid_int = self._positive_uid(uid)
+            is_admin = len(user_arr) > 2 and bool(user_arr[2])
+            is_mod = is_admin or (self.anchor_uid is not None and uid_int == self.anchor_uid)
             medal_level, medal_wearing, guard_level, event_id = self._extract_danmu_meta(info)
             if not event_id:
                 ts = info[0][4] if isinstance(info[0], list) and len(info[0]) > 4 else 0
@@ -504,6 +512,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 guard_level=guard_level,
                 fans_medal_level=medal_level,
                 fans_medal_wearing=medal_wearing,
+                is_moderator=is_mod,
             )]
 
         if base_cmd == "SEND_GIFT":
