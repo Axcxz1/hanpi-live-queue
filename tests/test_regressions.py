@@ -431,3 +431,38 @@ async def test_tick_strictly_monotonic_prevents_same_ms_cas_miss(tmp_path, monke
         assert exc_info.value.status == 409
     finally:
         await core.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 原生 cscript.exe 验证 VBS 预检")
+def test_vbs_preflight_blocks_missing_deps_and_allows_portable_runtime(tmp_path):
+    import os
+
+    src_vbs = ROOT / "启动憨批排队机.vbs"
+    cscript = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
+    clean_env = {"SystemRoot": os.environ["SystemRoot"], "PATH": str(cscript.parent)}
+
+    # 1. 源码目录且既无 runtime/ 也无 .venv/，系统 PATH 无可用 Python 依赖 -> VBS 必须阻止启动并给出白话指引
+    src_dir = tmp_path / "src_only"
+    src_dir.mkdir()
+    (src_dir / "app.py").write_text("", encoding="utf-8")
+    (src_dir / "启动憨批排队机.vbs").write_bytes(src_vbs.read_bytes())
+    res_fail = subprocess.run(
+        [str(cscript), "//nologo", str(src_dir / "启动憨批排队机.vbs"), "--preflight"],
+        cwd=str(src_dir), env=clean_env, capture_output=True, timeout=10,
+        creationflags=0x08000000,
+    )
+    out = res_fail.stdout.decode("gbk", errors="replace") + res_fail.stderr.decode("gbk", errors="replace")
+    assert res_fail.returncode == 1
+    assert "hanpi-live-queue-v*-win64.zip" in out and "requirements.txt" in out
+
+    # 2. 存在 runtime\pythonw.exe（便携版特征） -> 预检直接放行，无需依赖系统 PATH
+    portable_dir = tmp_path / "portable"
+    (portable_dir / "runtime").mkdir(parents=True)
+    (portable_dir / "runtime" / "pythonw.exe").write_bytes(b"")
+    (portable_dir / "启动憨批排队机.vbs").write_bytes(src_vbs.read_bytes())
+    res_ok = subprocess.run(
+        [str(cscript), "//nologo", str(portable_dir / "启动憨批排队机.vbs"), "--preflight"],
+        cwd=str(portable_dir), env=clean_env, capture_output=True, timeout=10,
+        creationflags=0x08000000,
+    )
+    assert res_ok.returncode == 0
