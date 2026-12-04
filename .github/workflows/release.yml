@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "V*"
   workflow_dispatch:
     inputs:
       version:
@@ -57,12 +58,16 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
         run: |
           $ver = if ($env:REF_TYPE -eq "tag") { $env:TAG_NAME } else { $env:INPUT_VERSION }
+          $ver = $ver -replace '^V(?=\d)', 'v'
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           python scripts/build_portable.py --version $ver --output-dir dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run offline portable E2E verification
         shell: pwsh
-        run: python scripts/verify_portable.py "dist/hanpi-live-queue-$($env:RELEASE_VERSION)-win64.zip"
+        run: |
+          python scripts/verify_portable.py "dist/hanpi-live-queue-$($env:RELEASE_VERSION)-win64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload dry-run portable build artifact
         if: github.ref_type != 'tag'
@@ -74,18 +79,18 @@ jobs:
             dist/hanpi-live-queue-*.zip.sha256
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
         uses: softprops/action-gh-release@v2
         with:
-          name: 憨批排队机 ${{ github.ref_name }}（Windows 绿色免安装版）
+          name: 憨批排队机 ${{ env.RELEASE_VERSION }}（Windows 绿色免安装版）
           generate_release_notes: true
           body: |
-            ## 憨批排队机 ${{ github.ref_name }}（Windows 64 位绿色免安装版）
+            ## 憨批排队机 ${{ env.RELEASE_VERSION }}（Windows 64 位绿色免安装版）
 
             作者：**B站UP 一个憨批_** ｜ 完整变更记录见 [`CHANGELOG.md`](CHANGELOG.md) · 使用规则见 [`docs/rules.md`](docs/rules.md)
 
             ### 快速开始（无需安装 Python）
-            1. 下载下方 `hanpi-live-queue-${{ github.ref_name }}-win64.zip` 并解压到非只读目录（例如 `D:\憨批排队机\`，勿放进 `Program Files` 或网盘同步目录）。
+            1. 下载下方 `hanpi-live-queue-${{ env.RELEASE_VERSION }}-win64.zip` 并解压到非只读目录（例如 `D:\憨批排队机\`，勿放进 `Program Files` 或网盘同步目录）。
             2. 双击 `启动憨批排队机.vbs`，按首次「接入向导」选择官方开放平台 / 扫码直连 / 离线体验并点击保存即可使用。
             3. 如先开直播姬/OBS 再开排队机，请复制控制台顶部的 **「复制防白屏本地链接（先开直播姬用）」** 粘贴进浏览器/网页源。
 

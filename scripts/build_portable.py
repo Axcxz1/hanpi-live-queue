@@ -62,14 +62,21 @@ def verify_vbs_scripts() -> None:
         assert "runtime\\pythonw.exe" in text, f"{name} missing runtime\\pythonw.exe support"
 
 
+def normalize_version(version: str) -> str:
+    """Normalize release labels so uppercase tags like V1.2.0 map cleanly to v1.2.0."""
+    clean = version.strip().lstrip("/")
+    if not clean:
+        return "dev"
+    if len(clean) >= 2 and clean[0] == "V" and clean[1].isdigit():
+        clean = "v" + clean[1:]
+    return "".join(ch if ch.isalnum() or ch in ".-_" else "-" for ch in clean)
+
+
 def build_portable(version: str, output_dir: pathlib.Path, cache_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     verify_vbs_scripts()
     embed_zip = download_embed(cache_dir)
 
-    clean_version = version.strip().lstrip("/")
-    if not clean_version:
-        clean_version = "dev"
-    safe_version = "".join(ch if ch.isalnum() or ch in ".-_" else "-" for ch in clean_version)
+    safe_version = normalize_version(version)
     output_dir.mkdir(parents=True, exist_ok=True)
     out_zip = output_dir / f"hanpi-live-queue-{safe_version}-win64.zip"
     out_sha = output_dir / f"hanpi-live-queue-{safe_version}-win64.zip.sha256"

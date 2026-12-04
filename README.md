@@ -7,7 +7,6 @@
 **面向互动直播间的开源排队机。解压即用、零配置可离线体验，打游戏免切屏房管弹幕控队，先开直播姬再开排队机也不白屏。**
 
 > 作者：**B站UP 一个憨批_** ｜ 欢迎通过 [GitHub Issues](https://github.com/Axcxz1/hanpi-live-queue/issues) 或 B 站动态/评论区反馈需求、咨询与合作交流
-> 工程验证基线：内置 `335` 项 Pytest 并发/回归测试 + `12` 项内存库高并发与异常注入自检 + 前端滚动/快照时序回归测试
 
 ---
 
@@ -25,7 +24,7 @@
 
 ### 方式一：Windows 绿色免安装便携版（推荐新手，**请直接跳过下方 venv 与 pip 步骤**）
 
-1. 前往 [**GitHub Releases 最新版本**](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载最新的 Windows 便携压缩包（文件名形如 `hanpi-live-queue-v*-win64.zip`，由 [release.yml](.github/workflows/release.yml) 在每次打 `v*` 标签时通过测试、打包与离线 E2E 后自动构建发布，附带 `.sha256` 校验文件）。
+1. 前往 [**GitHub Releases 最新版本**](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载最新的 Windows 便携压缩包（文件名形如 `hanpi-live-queue-v*-win64.zip`，内置官方 Python 3.12 运行环境，由 [release.yml](.github/workflows/release.yml) 在每次打 `v*` 标签时通过测试、打包与离线 E2E 后自动构建发布，附带 `.sha256` 校验文件）。
 2. 解压到非系统盘目录（如 `D:\live-queue\`，勿放在 `Program Files` 或网盘同步盘内）。
 3. 双击 **`启动憨批排队机.vbs`**（无黑框，自动以独立应用窗口打开控制台）。
 4. 首次启动会自动弹出 **「接入向导」**：可选 **B 站官方开放平台**、**B 站账号扫码直连** 或 **离线体验模式**——无需提前编辑 JSON 或重启，点保存即自动落盘配置并热切换连接，离线模式下也可先用底部模拟器调试好 OBS 皮肤再开播。
@@ -142,7 +141,7 @@ docker run -d --name live-queue -p 8000:8000 -v "$(pwd)/data:/data" hanpi-live-q
 
 ### 运行全量测试与抗摧残自检
 
-仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检：
+仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检（当前基线包含 `335` 项 Pytest 用例〔含参数化展开〕、`12` 项内存库高并发与异常注入自检以及前端滚动/快照时序回归；[CI](.github/workflows/ci.yml) 在 Python `3.10 / 3.11 / 3.12` 下持续验证）：
 
 ```bash
 python -m pip install -r requirements-dev.txt
