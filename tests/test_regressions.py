@@ -383,3 +383,22 @@ def test_launchers_bypass_system_proxy(launcher_env, filename):
         exec(launcher_code(filename), {})
     assert any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {}
                for h in env.proxy_handlers)
+
+
+def test_start_launcher_failure_hints_missing_runtime_or_venv(launcher_env):
+    env = launcher_env
+    env.network.side_effect = OSError("not running")
+    env.spawn.side_effect = None
+    env.spawn.return_value = SimpleNamespace(pid=4321, poll=lambda: 1)
+
+    exec(launcher_code("启动憨批排队机.vbs"), {})
+    msg_no_env = env.messagebox.call_args.args[1]
+    assert "live-queue.log" in msg_no_env and "Source code" in msg_no_env and "-win64.zip" in msg_no_env
+
+    runtime_pyw = env.root / "runtime" / "pythonw.exe"
+    runtime_pyw.parent.mkdir(parents=True, exist_ok=True)
+    runtime_pyw.write_bytes(b"")
+    env.messagebox.reset_mock()
+    exec(launcher_code("启动憨批排队机.vbs"), {})
+    msg_with_env = env.messagebox.call_args.args[1]
+    assert msg_with_env == "排队机启动失败，请查看 live-queue.log"
