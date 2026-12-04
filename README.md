@@ -6,7 +6,7 @@
 
 **面向互动直播间的开源排队机。解压即用、零配置可离线体验，打游戏免切屏房管弹幕控队，先开直播姬再开排队机也不白屏。**
 
-> 作者：**B站UP 一个憨批_** ｜ 欢迎通过 [GitHub Issues](https://github.com/Axcxz1/hanpi-live-queue/issues) 或 B 站动态/评论区反馈需求、建议与问题；觉得顺手好用也欢迎帮忙点个 **Star ⭐**，我会继续收集大家的意见持续更新！
+> 作者：[**B站UP 一个憨批_**](https://space.bilibili.com/3690970075891954) ｜ 使用演示与 B 站动态/评论区交流见主页，问题或需求欢迎提 [GitHub Issues](https://github.com/Axcxz1/hanpi-live-queue/issues)；觉得顺手好用也欢迎帮忙点个 **Star ⭐**，我会继续收集大家的意见持续更新！
 
 ---
 

@@ -94,7 +94,7 @@ jobs:
           body: |
             ## 憨批排队机 ${{ env.RELEASE_VERSION }}（Windows 64 位绿色免安装版）
 
-            作者：**B站UP 一个憨批_** ｜ 完整变更记录见 [`CHANGELOG.md`](CHANGELOG.md) · 使用规则见 [`docs/rules.md`](docs/rules.md)
+            作者：[**B站UP 一个憨批_**](https://space.bilibili.com/3690970075891954) ｜ 完整变更记录见 [`CHANGELOG.md`](CHANGELOG.md) · 使用规则见 [`docs/rules.md`](docs/rules.md)
 
             ### 快速开始（无需安装 Python）
             1. 下载下方 `hanpi-live-queue-${{ env.RELEASE_VERSION }}-win64.zip` 并解压到非只读目录（例如 `D:\憨批排队机\`，勿放进 `Program Files` 或网盘同步目录）。
