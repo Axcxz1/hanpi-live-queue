@@ -227,6 +227,9 @@ class QueueCore:
                 if self._migrate_whitespace_uids():
                     self.db.execute("DELETE FROM undo_action WHERE id=1")
                     self._undo_cache = None
+                self.db.execute(
+                    "UPDATE app_state SET min_gift_price_milli=NULL WHERE id=1 AND min_gift_price_milli IS NOT NULL AND min_gift_price_milli <= 0"
+                )
                 # 历史 hold 付费身份与指定礼物插队保留，避免提高门槛后被降级并违反 CHECK。
                 self._recompute_gift_tiers()
                 if self._state()["accepting"]:
@@ -426,10 +429,13 @@ class QueueCore:
         return (bool(gname) and gname in names) or (bool(bname) and bname in names)
 
     def _is_amount_priority_hit(self, state, amount_milli: int) -> bool:
+        threshold = self._current_threshold(state)
         return (
             bool(state["gift_priority_enabled"])
             and bool(state["gift_amount_enabled"])
-            and amount_milli >= self._current_threshold(state)
+            and threshold > 0
+            and amount_milli > 0
+            and amount_milli >= threshold
         )
 
     def _meets_queue_requirement(self, event: Event, effective_guard: int | None = None) -> bool:
@@ -501,24 +507,31 @@ class QueueCore:
                 row_gl = r["guard_level_pending"] or (3 if r["captain_pending"] else 0)
                 guard_pending = self._merge_guard(guard_pending, row_gl)
             captain_pending = int(any(r["captain_pending"] for r in group))
+            priority_hit = int(any(r["gift_priority_hit"] for r in group))
             note_pending = next((r["note_pending"] for r in group if r["note_pending"]), "")
             first_at = min(r["first_event_at"] for r in group)
             updated_at = max(r["updated_at"] for r in group)
             self.db.execute("""
                 INSERT INTO pending_payments
                     (uid,nickname,raw_amount_milli,captain_pending,guard_level_pending,
-                     note_pending,first_event_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?)
+                     gift_priority_hit,note_pending,first_event_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
             """, (clean_uid, self._nickname(latest["nickname"], clean_uid),
-                  total, captain_pending, guard_pending, note_pending, first_at, updated_at))
+                  total, captain_pending, guard_pending, priority_hit,
+                  note_pending, first_at, updated_at))
             if len(group) > 1:
                 log.warning("启动迁移：合并 pending_payments 冲突 UID=%r（%d 条，累计 %d milli）",
                             clean_uid, len(group), total)
 
-        # 2) 规范化并合并 queue_entries 中含首尾空白的 UID
+        # 2) 规范化并合并 queue_entries 中含首尾空白的 UID（同时吸收同名滞留 pending_payments）
         entry_rows = self.db.execute("SELECT * FROM queue_entries").fetchall()
         dirty_entry_clean = {r["uid"].strip() for r in entry_rows if r["uid"] != r["uid"].strip()}
-        for clean_uid in sorted(dirty_entry_clean):
+        entry_clean_uids = {r["uid"].strip() for r in entry_rows if r["uid"].strip()}
+        pending_clean_uids = {
+            r["uid"] for r in self.db.execute("SELECT uid FROM pending_payments")
+        }
+        target_clean_uids = dirty_entry_clean | (entry_clean_uids & pending_clean_uids)
+        for clean_uid in sorted(target_clean_uids):
             group = [r for r in entry_rows if r["uid"].strip() == clean_uid]
             changed = True
             if not clean_uid:
@@ -535,6 +548,7 @@ class QueueCore:
                 row_gl = r["guard_level"] or (3 if r["tier"] == "captain" else 0)
                 guard_level = self._merge_guard(guard_level, row_gl)
             has_gift = any(r["tier"] == "gift" for r in group)
+            gift_priority_hit = int(any(r["gift_priority_hit"] for r in group))
             note = next((r["note"] for r in group if r["note"]), "")
             nick_candidates = [
                 self._clean_text(r["nickname"], 128) for r in group
@@ -551,20 +565,25 @@ class QueueCore:
                 total = min(MAX_MILLI, total + pending["raw_amount_milli"])
                 p_gl = pending["guard_level_pending"] or (3 if pending["captain_pending"] else 0)
                 guard_level = self._merge_guard(guard_level, p_gl)
+                gift_priority_hit = int(bool(gift_priority_hit) or bool(pending["gift_priority_hit"]))
                 if not note and pending["note_pending"]:
                     note = self._note(pending["note_pending"])
                 updated_at = max(updated_at, pending["updated_at"])
                 self.db.execute("DELETE FROM pending_payments WHERE uid=?", (clean_uid,))
 
-            tier = "captain" if guard_level > 0 else ("gift" if (has_gift or total >= self.threshold) else "free")
+            st_now = self._state()
+            tier = "captain" if guard_level > 0 else (
+                "gift" if (has_gift or bool(gift_priority_hit) or self._is_amount_priority_hit(st_now, total)) else "free"
+            )
             for loser in losers:
                 self.db.execute("DELETE FROM queue_entries WHERE id=?", (loser["id"],))
             self.db.execute("""
                 UPDATE queue_entries
                 SET uid=?, nickname=?, note=?, tier=?, guard_level=?, raw_amount_milli=?,
-                    enqueued_at=?, updated_at=?
+                    gift_priority_hit=?, enqueued_at=?, updated_at=?
                 WHERE id=?
-            """, (clean_uid, nickname, note, tier, guard_level, total, enqueued_at, updated_at, winner["id"]))
+            """, (clean_uid, nickname, note, tier, guard_level, total,
+                  gift_priority_hit, enqueued_at, updated_at, winner["id"]))
             if losers or pending is not None:
                 log.warning(
                     "启动迁移：规范化并合并冲突 UID=%r（保留 id=%d，移除 %d 条，吸收缓冲=%s，累计 %d milli）",
@@ -589,21 +608,24 @@ class QueueCore:
         amount = entry["raw_amount_milli"]
         if entry["gift_priority_hit"]:
             return amount
-        return amount if amount >= self._current_threshold(state) else 0
+        threshold = self._current_threshold(state)
+        return amount if (threshold > 0 and amount > 0 and amount >= threshold) else 0
 
     def _recompute_gift_tiers(self, state=None):
         """按当前礼物规则重算非保留区非舰长队列条目的 tier（保留历史 hold 与指定礼物）。"""
         st = self._state() if state is None else state
+        threshold = self._current_threshold(st)
         self.db.execute("""
             UPDATE queue_entries SET tier =
                 CASE WHEN gift_priority_hit = 1
-                          OR (? = 1 AND ? = 1 AND raw_amount_milli >= ?)
+                          OR (? = 1 AND ? = 1 AND ? > 0 AND raw_amount_milli > 0 AND raw_amount_milli >= ?)
                      THEN 'gift' ELSE 'free' END
             WHERE location <> 'hold' AND tier <> 'captain'
         """, (
             int(bool(st["gift_priority_enabled"])),
             int(bool(st["gift_amount_enabled"])),
-            self._current_threshold(st),
+            threshold,
+            threshold,
         ))
 
     def _sort_key(self, entry, state=None):
@@ -619,7 +641,7 @@ class QueueCore:
         is_guard = entry["tier"] == "captain"
         is_active_gift = gift_on and (
             bool(entry["gift_priority_hit"])
-            or (bool(st["gift_amount_enabled"]) and entry["raw_amount_milli"] >= self._current_threshold(st))
+            or self._is_amount_priority_hit(st, entry["raw_amount_milli"])
         )
         is_gift_tier = gift_on and (is_active_gift or entry["tier"] == "gift")
         gl = entry["guard_level"] if entry["guard_level"] in (1, 2, 3) else 3
@@ -673,11 +695,13 @@ class QueueCore:
         state = self._state()
         gp = int(bool(state["gift_priority_enabled"]))
         ga = int(bool(state["gift_amount_enabled"]))
+        threshold = self._current_threshold(state)
         rows = self.db.execute("""
             SELECT * FROM pending_payments
-            WHERE captain_pending=1 OR (?=1 AND (gift_priority_hit=1 OR (?=1 AND raw_amount_milli>=?)))
+            WHERE captain_pending=1
+               OR (?=1 AND (gift_priority_hit=1 OR (?=1 AND ?>0 AND raw_amount_milli>0 AND raw_amount_milli>=?)))
             ORDER BY first_event_at, uid
-        """, (gp, ga, self._current_threshold(state))).fetchall()
+        """, (gp, ga, threshold, threshold)).fetchall()
         for row in rows:
             self._insert(row["uid"], row["nickname"])
         return bool(rows)
@@ -1113,6 +1137,8 @@ class QueueCore:
                     new_threshold = yuan_to_milli(action["min_gift_price"])
                 except ValueError as exc:
                     raise QueueError(str(exc), 422) from exc
+                if new_threshold <= 0:
+                    raise QueueError("礼物插队门槛必须大于 0 元", 422)
             else:
                 new_threshold = st["min_gift_price_milli"]
             if action.get("priority_gift_names") is not None:
@@ -1162,6 +1188,8 @@ class QueueCore:
                     WHERE id=1
                 """, tuple(updates.values()))
                 self._recompute_gift_tiers()
+                if self._state()["accepting"]:
+                    self._drain_pending()
             return changed
         if kind in ("clear_main", "clear_hold"):
             if action.get("expected_revision") != self._state()["revision"]:

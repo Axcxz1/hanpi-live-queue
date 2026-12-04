@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Awaitable, Callable, Literal
+from urllib.parse import urlsplit
 
 MAX_MILLI = 9_000_000_000_000_000
 
@@ -154,8 +155,58 @@ EventSink = Callable[[Event], Awaitable[dict]]
 StatusSink = Callable[[dict], Awaitable[None]]
 
 
-def ws_connect_kwargs(connect_fn=None) -> dict:
-    """在支持 proxy 参数的 websockets 版本上显式禁用系统代理，与 httpx 保持一致。"""
+_TRUSTED_WSS_SUFFIXES = ("bilibili.com", "biligame.com", "biliapi.net", "hdslb.com")
+
+
+def is_safe_wss_url(url: str) -> bool:
+    """校验服务端下发的 WSS 长连接地址合法且归属受信任的 B 站域名。"""
+    raw = str(url or "").strip()
+    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return False
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    trusted_host = bool(host) and any(
+        host == suffix or host.endswith("." + suffix) for suffix in _TRUSTED_WSS_SUFFIXES
+    )
+    return (
+        parts.scheme == "wss"
+        and trusted_host
+        and not parts.username
+        and not parts.password
+        and (port is None or 1 <= port <= 65535)
+    )
+
+
+def verify_wss_peer(ws, fallback_url: str) -> None:
+    """在发送鉴权包前复核实际握手请求的主机头与 URI，防止重定向将凭据发往未受信任主机。"""
+    if not isinstance(fallback_url, str) or not is_safe_wss_url(fallback_url):
+        raise ValueError("服务端 WebSocket 目标不受信任")
+    req = getattr(ws, "request", None)
+    if req is not None:
+        headers = getattr(req, "headers", None)
+        if headers is not None:
+            host_hdr = headers.get("Host")
+            if host_hdr and not is_safe_wss_url(f"wss://{host_hdr}/"):
+                raise ValueError("服务端 WebSocket 握手 Host 不受信任")
+        req_uri = getattr(req, "uri", None)
+        if req_uri is not None and (not isinstance(req_uri, str) or not is_safe_wss_url(req_uri)):
+            raise ValueError("服务端 WebSocket 目标不受信任")
+    legacy_headers = getattr(ws, "request_headers", None)
+    if legacy_headers is not None:
+        legacy_host = legacy_headers.get("Host")
+        if legacy_host and not is_safe_wss_url(f"wss://{legacy_host}/"):
+            raise ValueError("服务端 WebSocket 握手 Host 不受信任")
+    actual_uri = getattr(ws, "uri", None)
+    if actual_uri is not None and (not isinstance(actual_uri, str) or not is_safe_wss_url(actual_uri)):
+        raise ValueError("服务端 WebSocket 目标不受信任")
+
+
+def ws_connect_kwargs(connect_fn=None, url: str | None = None) -> dict:
+    """在支持 proxy 的 websockets 上禁用系统代理；提供 url 时显式锁定 host/port 以阻断跨源重定向。"""
     if connect_fn is None:
         import websockets
         connect_fn = websockets.connect
@@ -163,7 +214,20 @@ def ws_connect_kwargs(connect_fn=None) -> dict:
         params = inspect.signature(connect_fn).parameters
     except (TypeError, ValueError):
         return {}
-    return {"proxy": None} if "proxy" in params else {}
+    kwargs = {}
+    if "proxy" in params:
+        kwargs["proxy"] = None
+    if url and ("kwargs" in params or ("host" in params and "port" in params)):
+        try:
+            parts = urlsplit(url)
+            port = parts.port or (443 if parts.scheme == "wss" else 80)
+        except ValueError:
+            parts = None
+            port = 0
+        if parts is not None and parts.hostname and 1 <= port <= 65535:
+            kwargs["host"] = parts.hostname
+            kwargs["port"] = port
+    return kwargs
 
 
 def describe_adapter_error(exc: Exception) -> str:

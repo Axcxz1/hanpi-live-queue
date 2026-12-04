@@ -13,8 +13,9 @@ import httpx
 import websockets
 
 from adapters.base import (
-    BaseAdapter, Event, describe_adapter_error,
-    parse_cancel_command, parse_mod_command, parse_queue_command, ws_connect_kwargs,
+    BaseAdapter, Event, describe_adapter_error, is_safe_wss_url,
+    parse_cancel_command, parse_mod_command, parse_queue_command,
+    verify_wss_peer, ws_connect_kwargs,
 )
 from adapters.bilibili import MAX_PACKET, packet, unpack_packets
 
@@ -36,15 +37,17 @@ _WBI_FILTER_CHARS = "!'()*"
 
 
 def _has_brotli() -> bool:
-    try:
-        import brotli  # noqa: F401
-        return True
-    except ImportError:
+    for mod_name in ("brotli", "brotlicffi"):
         try:
-            import brotlicffi  # noqa: F401
+            mod = __import__(mod_name)
+            dec = mod.Decompressor()
+            dec.process(b"", 1)
             return True
-        except ImportError:
-            return False
+        except (ImportError, AttributeError, TypeError):
+            continue
+        except Exception:
+            return True
+    return False
 
 
 def _pb_read_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -199,7 +202,7 @@ async def qr_generate(client: httpx.AsyncClient | None = None) -> tuple[str, str
 
 async def qr_poll(qrcode_key: str, client: httpx.AsyncClient | None = None) -> dict:
     """轮询 B 站扫码登录状态；登录成功时返回 sessdata/buvid3/uid（仅限后端内部使用）。"""
-    from urllib.parse import parse_qs, urlsplit
+    from urllib.parse import parse_qs, urljoin, urlsplit
 
     headers = {
         "User-Agent": USER_AGENT,
@@ -209,11 +212,11 @@ async def qr_poll(qrcode_key: str, client: httpx.AsyncClient | None = None) -> d
     }
     own_client = client is None
     if own_client:
-        client = httpx.AsyncClient(timeout=15, follow_redirects=True, trust_env=False)
+        client = httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False)
     try:
         resp = await client.get(
             "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
-            params={"qrcode_key": qrcode_key}, headers=headers,
+            params={"qrcode_key": qrcode_key}, headers=headers, follow_redirects=False,
         )
         resp.raise_for_status()
         payload = resp.json()
@@ -235,19 +238,29 @@ async def qr_poll(qrcode_key: str, client: httpx.AsyncClient | None = None) -> d
         uid_str = _extract_cookie(client.cookies, "DedeUserID") or _extract_cookie(resp.cookies, "DedeUserID")
 
         cross_url = str(data.get("url") or "")
-        if cross_url:
+        if cross_url and _is_trusted_bili_url(cross_url):
             qs = parse_qs(urlsplit(cross_url).query)
             if not sessdata and qs.get("SESSDATA"):
                 sessdata = qs["SESSDATA"][0]
             if not uid_str and qs.get("DedeUserID"):
                 uid_str = qs["DedeUserID"][0]
-            if not sessdata and _is_trusted_bili_url(cross_url):
-                r_cross = await client.get(cross_url, headers=headers)
-                sessdata = _extract_cookie(client.cookies, "SESSDATA") or _extract_cookie(r_cross.cookies, "SESSDATA")
-                if not buvid3:
-                    buvid3 = _extract_cookie(client.cookies, "buvid3") or _extract_cookie(r_cross.cookies, "buvid3")
-                if not uid_str:
-                    uid_str = _extract_cookie(client.cookies, "DedeUserID") or _extract_cookie(r_cross.cookies, "DedeUserID")
+            if not sessdata:
+                hop_url = cross_url
+                r_cross = None
+                for _ in range(5):
+                    if not _is_trusted_bili_url(hop_url):
+                        break
+                    r_cross = await client.get(hop_url, headers=headers, follow_redirects=False)
+                    if r_cross.is_redirect and r_cross.headers.get("location"):
+                        hop_url = urljoin(str(r_cross.url), r_cross.headers["location"])
+                        continue
+                    break
+                if r_cross is not None:
+                    sessdata = _extract_cookie(client.cookies, "SESSDATA") or _extract_cookie(r_cross.cookies, "SESSDATA")
+                    if not buvid3:
+                        buvid3 = _extract_cookie(client.cookies, "buvid3") or _extract_cookie(r_cross.cookies, "buvid3")
+                    if not uid_str:
+                        uid_str = _extract_cookie(client.cookies, "DedeUserID") or _extract_cookie(r_cross.cookies, "DedeUserID")
 
         if not sessdata:
             return {"status": "error", "message": "扫码已确认，但未获取到 SESSDATA，请重试或手动粘贴"}
@@ -778,11 +791,28 @@ class BilibiliWebAdapter(BaseAdapter):
         token = str(dm_data.get("token") or "")
         if not token:
             raise RuntimeError("B站 getDanmuInfo 未返回弹幕 token")
-        links = [
-            f"wss://{item['host']}:{item.get('wss_port', 443)}/sub"
-            for item in (dm_data.get("host_list") or [])
-            if isinstance(item, dict) and item.get("host")
-        ]
+        links = []
+        for item in (dm_data.get("host_list") or []):
+            if not isinstance(item, dict):
+                continue
+            raw_host = item.get("host")
+            raw_port = item.get("wss_port", 443)
+            if not isinstance(raw_host, str):
+                continue
+            host = raw_host.strip()
+            if not host or any(ch in host for ch in "/\\?#@ \t\r\n:"):
+                continue
+            if isinstance(raw_port, bool):
+                continue
+            try:
+                port = int(raw_port)
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= port <= 65535:
+                continue
+            candidate = f"wss://{host}:{port}/sub"
+            if is_safe_wss_url(candidate):
+                links.append(candidate)
         if not links:
             links = ["wss://broadcastlv.chat.bilibili.com:443/sub"]
         return token, links
@@ -870,8 +900,9 @@ class BilibiliWebAdapter(BaseAdapter):
                         close_timeout=5, max_size=MAX_PACKET,
                         origin="https://live.bilibili.com",
                         user_agent_header=USER_AGENT,
-                        **ws_connect_kwargs(),
+                        **ws_connect_kwargs(url=url),
                     ) as ws:
+                        verify_wss_peer(ws, url)
                         await ws.send(packet(7, json.dumps(auth_payload, separators=(",", ":")).encode()))
                         tasks = [
                             asyncio.create_task(self._read(ws, ready)),

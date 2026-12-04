@@ -44,6 +44,11 @@ def test_release_url_sanitization_and_notes_cleanup():
     valid = "https://github.com/Axcxz1/hanpi-live-queue/releases/tag/v1.3.0"
     assert safe_release_url(valid) == valid
     assert safe_release_url("https://evil.example/payload.exe") == RELEASES_PAGE_URL
+    assert safe_release_url("https://github.com/Axcxz1/hanpi-live-queue/releases_evil/tag/v1.3.0") == RELEASES_PAGE_URL
+    assert safe_release_url("https://github.com/Axcxz1/hanpi-live-queue/releases/../other") == RELEASES_PAGE_URL
+    assert safe_release_url("https://github.com/Axcxz1/hanpi-live-queue/releases/%2e%2e/other") == RELEASES_PAGE_URL
+    assert safe_release_url("https://github.com/Axcxz1/hanpi-live-queue/releases/tag\\v1.3.0") == RELEASES_PAGE_URL
+    assert safe_release_url("https://github.com/Axcxz1/hanpi-live-queue/releases/tag/v1.3.0?next=https://evil.example") == RELEASES_PAGE_URL
     assert safe_release_url("http://github.com/Axcxz1/hanpi-live-queue/releases/tag/v1.3.0") == RELEASES_PAGE_URL
     assert safe_release_url("javascript:alert(1)") == RELEASES_PAGE_URL
 
@@ -349,3 +354,80 @@ async def test_persist_config_preserves_explicit_update_check_enabled_and_omits_
     finally:
         app.state.bootstrap_config = saved_bootstrap
         app.state.update_fetcher = saved_fetcher
+
+
+@pytest.mark.asyncio
+async def test_update_manager_lock_wait_respects_total_timeout():
+    gate = asyncio.Event()
+
+    async def slow_fetcher():
+        await gate.wait()
+        return {"tag_name": "v9.9.9"}
+
+    mgr = UpdateManager(current_version="v1.1.2", fetcher=slow_fetcher, total_timeout_sec=0.08)
+    first = asyncio.create_task(mgr.check_once())
+    await asyncio.sleep(0.01)
+    start = asyncio.get_running_loop().time()
+    await mgr.check_once()
+    elapsed = asyncio.get_running_loop().time() - start
+    assert elapsed < 0.25
+    assert mgr.status in ("checking", "error")
+    gate.set()
+    await first
+
+
+@pytest.mark.asyncio
+async def test_reenable_update_preferences_marks_checking_and_completes(tmp_path, monkeypatch):
+    monkeypatch.delenv("LIVE_QUEUE_DISABLE_UPDATE_CHECK", raising=False)
+    core = QueueCore(tmp_path / "reenable.db", {})
+    await core.open()
+    await core.set_update_preferences(enabled=False)
+    isolated_app = FastAPI()
+    isolated_app.include_router(app.router)
+    isolated_app.add_exception_handler(QueueError, queue_error_handler)
+    isolated_app.state.config = {
+        "admin_token": "reenable-admin-tok",
+        "overlay_token": "reenable-ov-tok",
+    }
+    isolated_app.state.core = core
+    isolated_app.state.mock = MockAdapter(core.handle_event)
+
+    release_gate = asyncio.Event()
+
+    async def deferred_fetcher():
+        await release_gate.wait()
+        return {
+            "tag_name": "v9.8.0",
+            "html_url": "https://github.com/Axcxz1/hanpi-live-queue/releases/tag/v9.8.0",
+            "body": "new",
+            "prerelease": False,
+            "draft": False,
+        }
+
+    isolated_app.state.update_fetcher = deferred_fetcher
+    isolated_app.state.update_manager = UpdateManager(current_version="v1.1.2", fetcher=deferred_fetcher)
+    try:
+        transport = httpx.ASGITransport(app=isolated_app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"Authorization": "Bearer reenable-admin-tok"},
+        ) as client:
+            resp = await client.post("/api/admin/update/preferences", json={"enabled": True})
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "checking"
+            release_gate.set()
+            await asyncio.sleep(0.05)
+            polled = await client.get("/api/admin/update")
+            assert polled.status_code == 200
+            assert polled.json()["status"] == "available"
+            assert polled.json()["latest_version"] == "v9.8.0"
+    finally:
+        task = getattr(isolated_app.state, "update_task", None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        await core.close()

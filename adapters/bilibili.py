@@ -14,8 +14,9 @@ import httpx
 import websockets
 
 from adapters.base import (
-    BaseAdapter, Event, describe_adapter_error,
-    parse_cancel_command, parse_mod_command, parse_queue_command, ws_connect_kwargs,
+    BaseAdapter, Event, describe_adapter_error, is_safe_wss_url,
+    parse_cancel_command, parse_mod_command, parse_queue_command,
+    verify_wss_peer, ws_connect_kwargs,
 )
 
 log = logging.getLogger(__name__)
@@ -38,22 +39,16 @@ def _decompress_brotli(body: bytes, max_size: int) -> bytes:
             raise ValueError(
                 "收到 protover=3 (brotli) 数据包，请先安装依赖：pip install brotli"
             ) from exc
-    if hasattr(brotli, "Decompressor"):
-        decompressor = brotli.Decompressor()
-        try:
-            decoded = decompressor.process(body, max_size + 1)
-        except TypeError:
-            decoded = decompressor.process(body)
-        except Exception as exc:
-            raise ValueError("平台 Brotli 压缩数据包无效") from exc
-        if len(decoded) > max_size or not decompressor.is_finished():
-            raise ValueError("平台 Brotli 压缩数据包无效")
-        return decoded
+    if not hasattr(brotli, "Decompressor"):
+        raise ValueError("当前 brotli 依赖不支持安全流式解压，请升级：pip install 'brotli>=1.1'")
+    decompressor = brotli.Decompressor()
     try:
-        decoded = brotli.decompress(body)
+        decoded = decompressor.process(body, max_size + 1)
+    except TypeError as exc:
+        raise ValueError("当前 brotli 依赖不支持输出上限保护，请升级：pip install 'brotli>=1.2'") from exc
     except Exception as exc:
         raise ValueError("平台 Brotli 压缩数据包无效") from exc
-    if len(decoded) > max_size:
+    if len(decoded) > max_size or not decompressor.is_finished():
         raise ValueError("平台 Brotli 压缩数据包无效")
     return decoded
 
@@ -307,8 +302,8 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             await asyncio.sleep(20)
 
     async def _websocket_loop(self, info):
-        links = info["wss_link"]
-        if not links or not all(url.startswith("wss://") for url in links):
+        links = [u for u in (info.get("wss_link") or []) if isinstance(u, str) and is_safe_wss_url(u)]
+        if not links:
             raise ValueError("平台未返回有效 WSS 地址")
         # 开放平台长连固定请求 protover=2 (zlib)，同时解包器已兼容 protover=3 (brotli)。
         auth = info["auth_body"]
@@ -319,11 +314,13 @@ class BilibiliOpenLiveAdapter(BaseAdapter):
             tasks = []
             try:
                 await self.report_status("connecting", "正在连接 B 站...")
+                target_url = links[index % len(links)]
                 async with websockets.connect(
-                    links[index % len(links)], ping_interval=None,
+                    target_url, ping_interval=None,
                     open_timeout=15, close_timeout=5, max_size=MAX_PACKET,
-                    **ws_connect_kwargs(),
+                    **ws_connect_kwargs(url=target_url),
                 ) as ws:
+                    verify_wss_peer(ws, target_url)
                     await ws.send(packet(7, json.dumps(auth).encode()))
                     ready = asyncio.Event()
                     tasks = [asyncio.create_task(self._read(ws, ready)),

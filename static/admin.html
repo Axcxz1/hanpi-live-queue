@@ -392,7 +392,7 @@
               <label class="rule-check"><input type="checkbox" v-model="rulesDraft.gift_amount_enabled" @change="rulesDirty = true"> 累计金额达标插队</label>
               <div v-if="rulesDraft.gift_amount_enabled" class="rule-inline">
                 <span class="small muted">有效金额 ≥</span>
-                <input type="number" min="0" step="0.001" v-model="rulesDraft.min_gift_price" @input="rulesDirty = true" aria-label="礼物插队有效金额">
+                <input type="number" min="0.001" step="0.001" v-model="rulesDraft.min_gift_price" @input="rulesDirty = true" aria-label="礼物插队有效金额">
                 <span class="small muted">元</span>
               </div>
               <label class="rule-check"><input type="checkbox" v-model="rulesDraft.gift_name_enabled" @change="rulesDirty = true"> 指定礼物插队</label>
@@ -1153,7 +1153,13 @@
               }, 1500);
             }
           } catch (_) {
-            // 启动态拉取更新信息失败保持静默，不影响直播控队主流程。
+            if (updateUnmounted || shutDown.value || seq !== updateReqSeq) return;
+            if (retriesLeft > 0 && !updateRetryTimer) {
+              updateRetryTimer = setTimeout(() => {
+                updateRetryTimer = null;
+                loadUpdateStatus(retriesLeft - 1);
+              }, 1500);
+            }
           }
         }
         async function checkUpdatesNow() {
@@ -1194,8 +1200,14 @@
               notice.value = tip;
               updateFeedback.value = tip;
             }
+            if (data.enabled && data.status === 'checking' && !updateRetryTimer) {
+              updateRetryTimer = setTimeout(() => {
+                updateRetryTimer = null;
+                loadUpdateStatus(4);
+              }, 1500);
+            }
           } catch (failure) {
-            if (!updateUnmounted && seq === updateReqSeq) error.value = failure.message;
+            if (!updateUnmounted && !shutDown.value && seq === updateReqSeq) error.value = failure.message;
           } finally {
             updateSaving.value = false;
           }
@@ -1305,6 +1317,18 @@
             .map(item => item.trim())
             .filter(Boolean)
             .slice(0, 100);
+          const rawGiftPrice = String(rulesDraft.min_gift_price ?? '').trim();
+          let giftPrice = rawGiftPrice || String(s.value.rules?.min_gift_price ?? '5');
+          if (rulesDraft.gift_priority_enabled && rulesDraft.gift_amount_enabled) {
+            const parsedPrice = Number(rawGiftPrice);
+            if (!rawGiftPrice || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+              error.value = '按金额礼物插队门槛必须大于 0 元（最低 0.001 元）';
+              return;
+            }
+            giftPrice = rawGiftPrice;
+          } else if (!Number.isFinite(Number(giftPrice)) || Number(giftPrice) <= 0) {
+            giftPrice = String(s.value.rules?.min_gift_price ?? '5');
+          }
           const payload = {
             require_follow: Boolean(rulesDraft.require_follow),
             require_medal: Boolean(rulesDraft.require_medal),
@@ -1315,7 +1339,7 @@
             gift_priority_enabled: Boolean(rulesDraft.gift_priority_enabled),
             priority_order: rulesDraft.priority_order === 'gift_first' ? 'gift_first' : 'guard_first',
             gift_amount_enabled: Boolean(rulesDraft.gift_amount_enabled),
-            min_gift_price: String(rulesDraft.min_gift_price ?? '0').trim() || '0',
+            min_gift_price: giftPrice,
             gift_name_enabled: Boolean(rulesDraft.gift_name_enabled),
             priority_gift_names: names,
             blind_box_mode: rulesDraft.blind_box_mode === 'output' ? 'output' : 'cost',
@@ -1358,7 +1382,8 @@
             rulesDraft.gift_priority_enabled = Boolean(r.gift_priority_enabled);
             rulesDraft.priority_order = r.priority_order === 'gift_first' ? 'gift_first' : 'guard_first';
             rulesDraft.gift_amount_enabled = Boolean(r.gift_amount_enabled);
-            rulesDraft.min_gift_price = String(r.min_gift_price ?? '5');
+            const rawMinGift = Number(r.min_gift_price);
+            rulesDraft.min_gift_price = (Number.isFinite(rawMinGift) && rawMinGift > 0) ? String(r.min_gift_price) : '5';
             rulesDraft.gift_name_enabled = Boolean(r.gift_name_enabled);
             rulesDraft.priority_gift_names_text = Array.isArray(r.priority_gift_names) ? r.priority_gift_names.join(', ') : '';
             rulesDraft.blind_box_mode = r.blind_box_mode === 'output' ? 'output' : 'cost';
@@ -1504,6 +1529,9 @@
           try {
             await LiveQueue.request('/api/admin/shutdown', { method: 'POST' });
             shutDown.value = true;
+            updateReqSeq++;
+            if (updateRetryTimer) { clearTimeout(updateRetryTimer); updateRetryTimer = null; }
+            stopQrPoll();
             showPreview.value = false;
             queue.stop();
             notice.value = '排队机已安全关闭，现在可以直接关闭此网页啦。';

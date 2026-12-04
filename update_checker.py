@@ -5,7 +5,7 @@ import asyncio
 import re
 import time
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -44,13 +44,21 @@ def is_newer_version(candidate: str, current: str = APP_VERSION) -> bool:
 def safe_release_url(url: str) -> str:
     """Accept only HTTPS GitHub release URLs belonging to this repository."""
     raw = str(url or "").strip()
-    if not raw:
+    if not raw or "\\" in raw:
         return RELEASES_PAGE_URL
     parts = urlsplit(raw)
+    decoded_segments = [unquote(seg) for seg in parts.path.replace("\\", "/").split("/")]
+    clean_path = parts.path.rstrip("/")
+    valid_path = (
+        (clean_path == _EXPECTED_PATH_PREFIX or parts.path.startswith(_EXPECTED_PATH_PREFIX + "/"))
+        and not any(seg in (".", "..") or "\\" in seg for seg in decoded_segments)
+    )
     if (
         parts.scheme == "https"
         and parts.netloc.lower() == "github.com"
-        and parts.path.startswith(_EXPECTED_PATH_PREFIX)
+        and valid_path
+        and not parts.query
+        and not parts.fragment
         and not parts.username
         and not parts.password
     ):
@@ -145,40 +153,63 @@ class UpdateManager:
             "error": self.error,
         }
 
+    def mark_checking(self) -> None:
+        """Pre-mark state as checking before launching a background update task."""
+        self.status = "checking"
+        self.error = ""
+
     async def check_once(self) -> None:
-        """Run one read-only update check; network/HTTP failures never raise."""
-        async with self._lock:
+        """Run one read-only update check bounded by total_timeout_sec including lock wait."""
+        deadline = time.monotonic() + max(0.0, self.total_timeout_sec)
+        acquired = False
+        try:
+            await asyncio.wait_for(
+                self._lock.acquire(),
+                timeout=max(0.0, deadline - time.monotonic()),
+            )
+            acquired = True
             self.status = "checking"
             self.error = ""
-            try:
-                payload = await asyncio.wait_for(self.fetcher(), timeout=self.total_timeout_sec)
-                if not isinstance(payload, dict):
-                    raise ValueError("更新响应无效")
-                self.checked_at = int(time.time() * 1000)
-                if payload.get("draft") or payload.get("prerelease"):
-                    self.latest_version = ""
-                    self.status = "up_to_date"
-                    return
-                tag = normalize_tag(str(payload.get("tag_name") or ""))
-                if not tag or parse_semver(tag) is None:
-                    self.latest_version = ""
-                    self.status = "up_to_date"
-                    return
-                self.latest_version = tag
-                self.release_url = safe_release_url(str(payload.get("html_url") or ""))
-                self.published_at = str(payload.get("published_at") or "")
-                self.notes_preview = clean_release_notes(str(payload.get("body") or ""))
-                self.status = (
-                    "available" if is_newer_version(tag, self.current_version) else "up_to_date"
-                )
-            except asyncio.CancelledError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            payload = await asyncio.wait_for(self.fetcher(), timeout=remaining)
+            if not isinstance(payload, dict):
+                raise ValueError("更新响应无效")
+            self.checked_at = int(time.time() * 1000)
+            if payload.get("draft") or payload.get("prerelease"):
+                self.latest_version = ""
+                self.status = "up_to_date"
+                return
+            tag = normalize_tag(str(payload.get("tag_name") or ""))
+            if not tag or parse_semver(tag) is None:
+                self.latest_version = ""
+                self.status = "up_to_date"
+                return
+            self.latest_version = tag
+            self.release_url = safe_release_url(str(payload.get("html_url") or ""))
+            self.published_at = str(payload.get("published_at") or "")
+            self.notes_preview = clean_release_notes(str(payload.get("body") or ""))
+            self.status = (
+                "available" if is_newer_version(tag, self.current_version) else "up_to_date"
+            )
+        except asyncio.CancelledError:
+            if acquired or not self._lock.locked():
                 self.status = "idle"
-                raise
-            except (asyncio.TimeoutError, TimeoutError):
+            raise
+        except (asyncio.TimeoutError, TimeoutError):
+            if acquired:
                 self.checked_at = int(time.time() * 1000)
                 self.error = "检查更新超时，请稍后再试"
                 self.status = "error"
-            except Exception as exc:
+            elif self.status == "idle":
+                self.error = "检查更新超时，请稍后再试"
+                self.status = "error"
+        except Exception as exc:
+            if acquired:
                 self.checked_at = int(time.time() * 1000)
                 self.error = str(exc).strip() or type(exc).__name__
                 self.status = "error"
+        finally:
+            if acquired:
+                self._lock.release()

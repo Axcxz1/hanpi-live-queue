@@ -404,7 +404,6 @@ async def lifespan(app: FastAPI):
     mock = MockAdapter(core.handle_event, on_status=on_status)
     adapter = _build_adapter(core, mock, config, on_status=on_status)
     await core.open()
-    await core.set_adapter_status(_initial_adapter_status(config["adapter"]))
     app.state.config, app.state.core, app.state.mock = config, core, mock
     app.state.active_ws = 0
     app.state.ws_clients = set()
@@ -413,42 +412,45 @@ async def lifespan(app: FastAPI):
     app.state.shutdown_tasks = set()
     app.state.qr_sessions = {}
     app.state.adapter_lock = asyncio.Lock()
-    app.state.adapter_task = _start_adapter_task(adapter, app, 1)
-    update_manager = UpdateManager(
-        current_version=APP_VERSION,
-        fetcher=getattr(app.state, "update_fetcher", None),
-    )
-    app.state.update_manager = update_manager
+    app.state.adapter_task = None
     app.state.update_task = None
-    enabled_in_db, _ = await core.get_update_preferences()
-    if _should_auto_check_updates(config, enabled_in_db):
-        app.state.update_task = asyncio.create_task(
-            update_manager.check_once(), name="startup-update-check"
-        )
-    local_host = config["host"]
-    if local_host in ("0.0.0.0", "::"):
-        local_host = "127.0.0.1"
-    if ":" in local_host:
-        local_host = f"[{local_host}]"
-    # 仅启动终端显示管理入口；固定令牌不输出明文 token，临时令牌仅在此行提示以便发现。
-    if config.get("_generated_admin_token", False):
-        log.warning("管理入口：http://%s:%s/admin?%s", local_host, config["port"],
-                    urlencode({"token": config["admin_token"]}))
-    else:
-        log.warning("管理入口：http://%s:%s/admin（令牌已按 config.json 固定）",
-                    local_host, config["port"])
     try:
+        await core.set_adapter_status(_initial_adapter_status(config["adapter"]))
+        app.state.adapter_task = _start_adapter_task(adapter, app, 1)
+        update_manager = UpdateManager(
+            current_version=APP_VERSION,
+            fetcher=getattr(app.state, "update_fetcher", None),
+        )
+        app.state.update_manager = update_manager
+        enabled_in_db, _ = await core.get_update_preferences()
+        if _should_auto_check_updates(config, enabled_in_db):
+            update_manager.mark_checking()
+            app.state.update_task = asyncio.create_task(
+                update_manager.check_once(), name="startup-update-check"
+            )
+        local_host = config["host"]
+        if local_host in ("0.0.0.0", "::"):
+            local_host = "127.0.0.1"
+        if ":" in local_host:
+            local_host = f"[{local_host}]"
+        # 仅启动终端显示管理入口；固定令牌不输出明文 token，临时令牌仅在此行提示以便发现。
+        if config.get("_generated_admin_token", False):
+            log.warning("管理入口：http://%s:%s/admin?%s", local_host, config["port"],
+                        urlencode({"token": config["admin_token"]}))
+        else:
+            log.warning("管理入口：http://%s:%s/admin（令牌已按 config.json 固定）",
+                        local_host, config["port"])
         yield
     finally:
         update_task = getattr(app.state, "update_task", None)
         if update_task is not None:
             update_task.cancel()
-            with suppress(asyncio.CancelledError):
+            with suppress(asyncio.CancelledError, Exception):
                 await update_task
         idle_task = getattr(app.state, "idle_shutdown_task", None)
         if idle_task is not None:
             idle_task.cancel()
-            with suppress(asyncio.CancelledError):
+            with suppress(asyncio.CancelledError, Exception):
                 await idle_task
         for stask in list(getattr(app.state, "shutdown_tasks", ())):
             stask.cancel()
@@ -462,6 +464,8 @@ async def lifespan(app: FastAPI):
                 await adapter_task
         except asyncio.CancelledError:
             pass
+        except Exception as exc:
+            log.warning("关闭适配器任务时出现异常（%s）", type(exc).__name__)
         finally:
             await core.close()
             pid_file = ROOT / "live-queue.pid"
@@ -551,6 +555,8 @@ async def overlay_link(request: Request):
 
 @app.post("/api/admin/actions", dependencies=[Depends(require_admin)])
 async def action(body: ActionBody, request: Request):
+    if body.action == "set_payment" and body.expected_updated_at is None:
+        raise HTTPException(422, "修改身份或金额时必须传入 expected_updated_at")
     return await request.app.state.core.action(body.model_dump())
 
 
@@ -681,29 +687,82 @@ async def save_setup(body: SetupBody, request: Request):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-        await asyncio.to_thread(_persist_config, candidate)
-        candidate["_overlay_token_persistent"] = bool(candidate.get("_config_path"))
-        if body.qr_id.strip():
-            _prune_qr_sessions(target_app).pop(body.qr_id.strip(), None)
+        raw_cfg_path = current.get("_config_path")
+        cfg_file = Path(raw_cfg_path) if raw_cfg_path else None
+        had_cfg_file = bool(cfg_file and cfg_file.is_file())
+        prev_cfg_bytes = cfg_file.read_bytes() if had_cfg_file else None
 
+        persist_task: asyncio.Task | None = None
         target_app.state.adapter_generation = next_generation
         old_task = getattr(target_app.state, "adapter_task", None)
-        if old_task is not None:
-            old_task.cancel()
+        target_app.state.adapter_task = None
+        try:
+            if old_task is not None:
+                old_task.cancel()
+                results = await asyncio.gather(old_task, return_exceptions=True)
+                if results and isinstance(results[0], Exception) and not isinstance(results[0], asyncio.CancelledError):
+                    log.warning("停止旧适配器任务时出现异常（%s），继续启动新适配器", type(results[0]).__name__)
+            persist_task = asyncio.create_task(asyncio.to_thread(_persist_config, candidate))
+            await asyncio.shield(persist_task)
+            candidate["_overlay_token_persistent"] = bool(candidate.get("_config_path"))
+            await target_app.state.core.set_adapter_status(_initial_adapter_status(candidate["adapter"]))
+            if body.clear_legacy_uids:
+                await target_app.state.core.clear_mismatched_adapter_uids(body.adapter)
+            if new_adapter is target_app.state.mock:
+                target_app.state.mock.on_status = next_on_status
+            target_app.state.config = candidate
+            target_app.state.adapter_task = _start_adapter_task(new_adapter, target_app, next_generation)
+            if body.qr_id.strip():
+                _prune_qr_sessions(target_app).pop(body.qr_id.strip(), None)
+        except BaseException as exc:
+            if persist_task is not None:
+                while not persist_task.done():
+                    try:
+                        await asyncio.shield(persist_task)
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        break
+                if not persist_task.cancelled():
+                    with suppress(Exception):
+                        persist_task.result()
+            if cfg_file is not None:
+                try:
+                    if had_cfg_file and prev_cfg_bytes is not None:
+                        cfg_file.write_bytes(prev_cfg_bytes)
+                    elif not had_cfg_file:
+                        cfg_file.unlink(missing_ok=True)
+                except OSError as rollback_exc:
+                    log.warning("回滚 config.json 失败（%s）", type(rollback_exc).__name__)
+            restore_gen = getattr(target_app.state, "adapter_generation", next_generation) + 1
+            target_app.state.adapter_generation = restore_gen
+            restore_on_status = _make_status_callback(target_app, target_app.state.core, restore_gen)
+            target_app.state.config = current
             try:
-                await old_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                log.warning("停止旧适配器任务时出现异常（%s），继续启动新适配器", type(exc).__name__)
-        if new_adapter is target_app.state.mock:
-            target_app.state.mock.on_status = next_on_status
-        target_app.state.config = candidate
-        if body.clear_legacy_uids:
-            await target_app.state.core.clear_mismatched_adapter_uids(body.adapter)
-        await target_app.state.core.set_adapter_status(_initial_adapter_status(candidate["adapter"]))
-        target_app.state.adapter_task = _start_adapter_task(new_adapter, target_app, next_generation)
-        counts = await target_app.state.core.adapter_uid_counts()
+                old_adapter = _build_adapter(
+                    target_app.state.core, target_app.state.mock, current, on_status=restore_on_status
+                )
+                if old_adapter is target_app.state.mock:
+                    target_app.state.mock.on_status = restore_on_status
+                if not isinstance(exc, asyncio.CancelledError):
+                    try:
+                        await target_app.state.core.set_adapter_status(_initial_adapter_status(current["adapter"]))
+                    except Exception:
+                        pass
+                target_app.state.adapter_task = _start_adapter_task(old_adapter, target_app, restore_gen)
+            except Exception as restore_exc:
+                log.warning("恢复原适配器任务失败（%s）", type(restore_exc).__name__)
+            raise
+        try:
+            counts = await target_app.state.core.adapter_uid_counts()
+        except Exception as count_exc:
+            log.warning("接入切换后刷新 UID 统计失败（%s）", type(count_exc).__name__)
+            counts = {
+                "entries_numeric": 0,
+                "entries_open_id": 0,
+                "pending_numeric": 0,
+                "pending_open_id": 0,
+            }
         return _sanitized_setup(candidate, counts)
 
 
@@ -811,6 +870,7 @@ async def save_update_preferences(body: UpdatePreferencesBody, request: Request)
     ):
         existing = getattr(request.app.state, "update_task", None)
         if existing is None or existing.done():
+            manager.mark_checking()
             request.app.state.update_task = asyncio.create_task(
                 manager.check_once(), name="re-enabled-update-check"
             )

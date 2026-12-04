@@ -11,6 +11,7 @@ async function main() {
   let unmountedHook = null;
   let sockets = [];
   let pendingFetch = null;
+  let timers = [];
 
   class MockWebSocket {
     constructor(url) {
@@ -31,8 +32,15 @@ async function main() {
     location: { href: 'http://127.0.0.1:8000/admin?token=test-tok', search: '?token=test-tok', protocol: 'http:' },
     WebSocket: MockWebSocket,
     fetch: () => new Promise((resolve) => { pendingFetch = resolve; }),
-    setTimeout: () => 1,
-    clearTimeout: () => {},
+    setTimeout: (fn, ms) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
     setInterval: () => 1,
     clearInterval: () => {},
     Vue: {
@@ -137,8 +145,62 @@ async function main() {
   assert.equal(q.httpAvailable.value, false);
   assert(q.error.value.includes('未取得有效'));
 
+  // 6) Stale HTTP initiated BEFORE WS snapshot MUST NOT overwrite newer instance across WS reconnect window
+  const ws2 = sockets[sockets.length - 1];
+  const stalePreReconnect = q.refresh();
+  ws2.onopen();
+  ws2.onmessage({
+    data: JSON.stringify({
+      type: 'snapshot',
+      data: {
+        instance_id: 'inst-2',
+        revision: 1,
+        live_seq: 1,
+        adapter_status: { state: 'connected', label: '已连接', detail: '' },
+        serving: null, main: [], hold: [],
+      },
+    }),
+  });
+  // Drop WS -> fire reconnect timer -> connect() resets sawSocketSnapshot=false before stalePreReconnect resolves with inst-1
+  ws2.onclose();
+  const reconnectTimer = [...timers].reverse().find((t) => !t.cleared && t.ms === 3000);
+  assert(reconnectTimer, 'reconnect timer should be scheduled on close');
+  reconnectTimer.fn();
+  assert.equal(sockets.length, 2, 'connect() should have opened a new WebSocket on reconnect');
+  pendingFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      instance_id: 'inst-1',
+      revision: 99,
+      live_seq: 99,
+      adapter_status: { state: 'error', label: '旧实例滞留响应', detail: '' },
+      serving: null, main: [], hold: [],
+    }),
+  });
+  await stalePreReconnect;
+  assert.equal(q.snapshot.value.instance_id, 'inst-2');
+  assert.equal(q.snapshot.value.revision, 1);
+
+  // A genuinely fresh HTTP poll started AFTER reconnect CAN adopt inst-3 while WS is down
+  const freshAfterReconnect = q.refresh();
+  pendingFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      instance_id: 'inst-3',
+      revision: 2,
+      live_seq: 1,
+      adapter_status: { state: 'connected', label: '新实例恢复', detail: '' },
+      serving: null, main: [], hold: [],
+    }),
+  });
+  await freshAfterReconnect;
+  assert.equal(q.snapshot.value.instance_id, 'inst-3');
+  assert.equal(q.snapshot.value.revision, 2);
+
   if (unmountedHook) unmountedHook();
-  console.log('PASS: common.js monotonic (revision, live_seq) rejects stale HTTP snapshots');
+  console.log('PASS: common.js monotonic (revision, live_seq) and reconnect guard reject stale HTTP snapshots');
 }
 
 main().catch((err) => {

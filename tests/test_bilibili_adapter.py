@@ -432,7 +432,7 @@ async def test_timeout_reconnects_rotates_links_and_cleans_up_tasks(adapter, mon
     monkeypatch.setattr(bilibili.asyncio, "sleep", reconnect_delay)
     monkeypatch.setattr(adapter, "_ws_heartbeat", heartbeat)
     task = asyncio.create_task(adapter._websocket_loop({
-        "wss_link": ["wss://offline.invalid/one", "wss://offline.invalid/two"],
+        "wss_link": ["wss://offline.chat.bilibili.com/one", "wss://offline.chat.bilibili.com/two"],
         "auth_body": '{"key":"offline-auth"}',
     }))
     try:
@@ -441,7 +441,7 @@ async def test_timeout_reconnects_rotates_links_and_cleans_up_tasks(adapter, mon
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    assert connections[:2] == ["wss://offline.invalid/one", "wss://offline.invalid/two"]
+    assert connections[:2] == ["wss://offline.chat.bilibili.com/one", "wss://offline.chat.bilibili.com/two"]
     assert delays and len(closed) == len(connections) == len(heartbeat_stops)
     for data in sends:
         operation, body = list(unpack_packets(data))[0]
@@ -527,7 +527,7 @@ async def test_open_live_ws_passes_proxy_none_and_reports_status(monkeypatch):
     monkeypatch.setattr(bilibili.asyncio, "sleep", stop_sleep)
     with pytest.raises(asyncio.CancelledError):
         await adapter._websocket_loop({
-            "wss_link": ["wss://offline.invalid/sub"],
+            "wss_link": ["wss://offline.chat.bilibili.com/sub"],
             "auth_body": '{"key":"offline-auth"}',
         })
 

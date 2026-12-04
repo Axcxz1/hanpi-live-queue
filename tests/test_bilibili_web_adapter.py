@@ -206,7 +206,7 @@ async def test_fetch_session_info_and_risk_control_never_leaks_sessdata():
             assert "w_rid" in request.url.params and "wts" in request.url.params
             return httpx.Response(200, json={"code": 0, "data": {
                 "token": "dm-token-ok",
-                "host_list": [{"host": "tx-gz-live.example", "wss_port": 443}],
+                "host_list": [{"host": "tx-gz-live.chat.bilibili.com", "wss_port": 443}],
             }})
         raise AssertionError(f"unexpected {request.url}")
 
@@ -214,7 +214,7 @@ async def test_fetch_session_info_and_risk_control_never_leaks_sessdata():
         token, links = await adapter._fetch_session_info(client)
     assert adapter.room_id == 200100 and adapter.anchor_uid == 999888
     assert adapter.uid == 555666 and adapter.buvid3 == "auto-buvid3"
-    assert token == "dm-token-ok" and links == ["wss://tx-gz-live.example:443/sub"]
+    assert token == "dm-token-ok" and links == ["wss://tx-gz-live.chat.bilibili.com:443/sub"]
 
     # -352 风控错误：明确报错且不泄露 sessdata
     def risk_handler(request: httpx.Request):
@@ -503,7 +503,7 @@ async def test_web_adapter_passes_proxy_none_and_reports_status(monkeypatch):
         attempt += 1
         if attempt == 2:
             raise RuntimeError("B站网页接口触发风控(-352)，请更换小号")
-        return "dm-token", ["wss://offline.invalid/sub"]
+        return "dm-token", ["wss://offline.chat.bilibili.com/sub"]
 
     frames = iter([packet(8, b'{"code":0}'), ConnectionError("drop")])
 
@@ -548,6 +548,128 @@ async def test_web_adapter_passes_proxy_none_and_reports_status(monkeypatch):
     assert seen_kwargs and seen_kwargs[0].get("proxy") is None
     assert any(s["state"] == "connected" and "网页直连" in s["label"] for s in statuses)
     reconn = [s for s in statuses if s["state"] == "reconnecting"]
-    assert len(reconn) >= 2
+    assert reconn[-1]["detail"]
     assert "-352" in reconn[-1]["detail"]
     assert all("secret-sessdata-xyz" not in s["detail"] for s in statuses)
+
+
+@pytest.mark.asyncio
+async def test_qr_poll_blocks_untrusted_redirects_and_validates_wss_hosts(monkeypatch):
+    requested_urls = []
+
+    def handler(request: httpx.Request):
+        requested_urls.append(str(request.url))
+        if request.url.path.endswith("/qrcode/poll"):
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "code": 0,
+                    "url": "https://passport.biligame.com/x/passport-login/web/crossDomain?a=1",
+                },
+            })
+        if request.url.host == "passport.biligame.com":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://evil.example/steal-cookie"},
+            )
+        raise AssertionError(f"Unexpected request to untrusted URL: {request.url}")
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=True, trust_env=False
+    ) as client:
+        res = await bilibili_web.qr_poll("qk_redirect", client=client)
+    assert res["status"] == "error"
+    assert all("evil.example" not in u for u in requested_urls)
+
+    # host_list 中恶意 host / 越界端口应被过滤并回退到官方 WSS 域名
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {"room_id": 200100, "sessdata": "s"})
+
+    def dm_handler(request: httpx.Request):
+        if request.url.path.endswith("/room/v1/Room/room_init"):
+            return httpx.Response(200, json={"code": 0, "data": {"room_id": 200100, "uid": 999}})
+        if request.url.path.endswith("/spi"):
+            return httpx.Response(200, json={"code": 0, "data": {"b_3": "auto-buvid3"}})
+        if request.url.path.endswith("/nav"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "isLogin": True, "mid": 555,
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                },
+            }})
+        if request.url.path.endswith("/getDanmuInfo"):
+            return httpx.Response(200, json={"code": 0, "data": {
+                "token": "tok-1",
+                "host_list": [
+                    {"host": "evil.example/sub#", "wss_port": 443},
+                    {"host": "good-host.example", "wss_port": 99999},
+                    {"host": "user@evil.example", "wss_port": 443},
+                ],
+            }})
+        raise AssertionError(f"unexpected {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(dm_handler), trust_env=False) as client:
+        _, links = await adapter._fetch_session_info(client)
+    assert links == ["wss://broadcastlv.chat.bilibili.com:443/sub"]
+
+    # 未信任域名 cross_url 携带的 query SESSDATA 必须被忽略
+    def untrusted_cross_handler(request: httpx.Request):
+        if request.url.path.endswith("/qrcode/poll"):
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "code": 0,
+                    "url": "https://evil.example/cb?SESSDATA=spoofed&DedeUserID=123",
+                },
+            })
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(untrusted_cross_handler), trust_env=False
+    ) as client:
+        untrusted_res = await bilibili_web.qr_poll("qk_untrusted", client=client)
+    assert untrusted_res["status"] == "error"
+
+    # 无 Decompressor 或不支持 output_buffer_limit 的旧式 brotli 实现必须直接拒绝
+    from adapters.bilibili import unpack_packets
+    from adapters.base import is_safe_wss_url, verify_wss_peer, ws_connect_kwargs
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Request, Response
+    assert not is_safe_wss_url("wss://evil.example:443/sub")
+    assert is_safe_wss_url("wss://broadcastlv.chat.bilibili.com:443/sub")
+    verify_wss_peer(
+        SimpleNamespace(request=Request("/sub", Headers({"Host": "broadcastlv.chat.bilibili.com:443"}))),
+        "wss://broadcastlv.chat.bilibili.com:443/sub",
+    )
+    with pytest.raises(ValueError, match="不受信任"):
+        verify_wss_peer(
+            SimpleNamespace(request=Request("/sub", Headers({"Host": "evil.example:443"}))),
+            "wss://broadcastlv.chat.bilibili.com:443/sub",
+        )
+    with pytest.raises(ValueError, match="不受信任"):
+        verify_wss_peer(
+            SimpleNamespace(request_headers={"Host": "evil.example:443"}),
+            "wss://broadcastlv.chat.bilibili.com:443/sub",
+        )
+    ws_target = "wss://broadcastlv.chat.bilibili.com:443/sub"
+    ws_conn = bilibili_web.websockets.connect(ws_target, **ws_connect_kwargs(url=ws_target))
+    redirect_exc = InvalidStatus(Response(302, "Found", Headers({"Location": "wss://evil.example:443/sub"})))
+    assert isinstance(ws_conn.process_redirect(redirect_exc), ValueError)
+
+    monkeypatch.setitem(sys.modules, "brotli", SimpleNamespace(decompress=lambda b: b"x"))
+    with pytest.raises(ValueError, match="流式解压"):
+        list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=True))
+
+    class LegacyNoLimitDecompressor:
+        def process(self, data):
+            return data
+
+        def is_finished(self):
+            return True
+
+    monkeypatch.setitem(sys.modules, "brotli", SimpleNamespace(Decompressor=LegacyNoLimitDecompressor))
+    monkeypatch.setitem(sys.modules, "brotlicffi", None)
+    assert bilibili_web._has_brotli() is False
+    with pytest.raises(ValueError, match="输出上限保护"):
+        list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=True))

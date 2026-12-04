@@ -60,13 +60,16 @@ window.LiveQueue = (() => {
     const httpAvailable = ref(false);
     let socket, retryTimer, openTimer, watchdog, httpPollTimer, httpFreshTimer;
     let stopped = false, generation = 0, sawSocketSnapshot = false, lastMessage = 0;
-    let refreshSequence = 0;
+    let refreshSequence = 0, minHttpSequence = 0;
 
     function apply(data, fromSocket = false) {
       if (!data || !Number.isInteger(data.revision) || !data.instance_id) return false;
       const previous = snapshot.value;
       if (!fromSocket && sawSocketSnapshot && data.instance_id !== previous.instance_id) return false;
-      if (fromSocket) sawSocketSnapshot = true;
+      if (fromSocket) {
+        sawSocketSnapshot = true;
+        minHttpSequence = Math.max(minHttpSequence, refreshSequence);
+      }
       if (data.instance_id === previous.instance_id) {
         if (data.revision < previous.revision) return false;
         if (data.revision === previous.revision) {
@@ -84,7 +87,7 @@ window.LiveQueue = (() => {
       const sequence = ++refreshSequence;
       try {
         const data = await request("/api/snapshot");
-        if (stopped || (httpFallback ? sequence !== refreshSequence : epoch !== generation)) return;
+        if (stopped || sequence <= minHttpSequence || (httpFallback ? sequence !== refreshSequence : epoch !== generation)) return;
         const validShape = Boolean(data && Number.isInteger(data.revision) && data.instance_id);
         if (!validShape) {
           if (httpFallback) throw new Error("未取得有效的最新快照，正在重新获取");
@@ -102,7 +105,7 @@ window.LiveQueue = (() => {
         }
         error.value = "";
       } catch (failure) {
-        if (!stopped && (httpFallback ? sequence === refreshSequence : epoch === generation)) {
+        if (!stopped && sequence > minHttpSequence && (httpFallback ? sequence === refreshSequence : epoch === generation)) {
           if (httpFallback) httpAvailable.value = false;
           error.value = failure.message;
         }
@@ -117,8 +120,11 @@ window.LiveQueue = (() => {
 
     function connect() {
       if (stopped) return;
+      clearTimeout(retryTimer);
+      clearTimeout(openTimer);
       const epoch = ++generation;
       sawSocketSnapshot = false;
+      minHttpSequence = Math.max(minHttpSequence, refreshSequence);
       if (!httpFallback) void refresh(epoch);
       const url = new URL("/ws", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";

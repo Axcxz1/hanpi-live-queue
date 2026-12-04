@@ -94,6 +94,7 @@ async def test_invalid_payment_http_returns_422_without_changing_state(payment_c
         body.update(action=kind, uid="new" if kind == "add" else "existing")
         if kind == "set_payment":
             body["cycle_id"] = before["main"][0]["cycle_id"]
+            body["expected_updated_at"] = before["main"][0]["updated_at"]
     response = await client.post(path, json=body)
     assert response.status_code == 422, response.text
     assert isinstance(response.json()["detail"], str)
@@ -514,3 +515,497 @@ def test_vbs_zero_args_runs_without_subscript_out_of_range(tmp_path):
     cmd = (workdir / "captured-cmd.txt").read_text(encoding="utf-16")
     assert "exec(" in cmd
     ast.parse(cmd.split(" -c ", 1)[1].strip('"'))
+
+
+def test_dockerignore_keeps_dockerfile_copy_inputs():
+    from fnmatch import fnmatch
+
+    rules = [
+        line.strip()
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+    def is_ignored(rel_path: str) -> bool:
+        ignored = False
+        parts = rel_path.split("/")
+        for rule in rules:
+            neg = rule.startswith("!")
+            pat = rule[1:] if neg else rule
+            clean = pat.rstrip("/")
+            matched = (
+                fnmatch(rel_path, clean)
+                or any(fnmatch(seg, clean) for seg in parts)
+                or rel_path.startswith(clean + "/")
+            )
+            if matched:
+                ignored = not neg
+        return ignored
+
+    for required in (
+        "requirements.txt",
+        "app.py",
+        "queue_core.py",
+        "schema.sql",
+        "update_checker.py",
+        "version.py",
+        "adapters/base.py",
+        "static/admin.html",
+    ):
+        assert (ROOT / required).is_file()
+        assert not is_ignored(required), f".dockerignore unexpectedly excludes {required}"
+
+
+@pytest.mark.asyncio
+async def test_migrate_whitespace_uids_preserves_gift_priority_hit_and_pending(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "ws_migrate.db"
+    c = QueueCore(db_path, {"min_gift_price": 50})
+    await c.open()
+    await c.close()
+
+    # 先测试 accepting=0 时 pending_payments 重插保留 gift_priority_hit
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE app_state SET accepting=0 WHERE id=1")
+    # 1) 仅靠指定礼物命中（金额 1 元 < 门槛 50 元）的空白 UID 礼物缓冲
+    conn.execute(
+        """INSERT INTO pending_payments
+           (uid, nickname, raw_amount_milli, captain_pending, guard_level_pending,
+            gift_priority_hit, note_pending, first_event_at, updated_at)
+           VALUES (' 1001 ', '小白1', 1000, 0, 0, 1, '', 100, 100)"""
+    )
+    # 2) 同 UID 队列行 + 待合并的空白 UID 队列行 + 同 clean UID 的缓冲均含 gift_priority_hit
+    conn.execute(
+        """INSERT INTO queue_entries
+           (uid, nickname, note, tier, guard_level, raw_amount_milli, gift_priority_hit,
+            location, enqueued_at, updated_at)
+           VALUES (' 2002', '小白2', '', 'free', 0, 1000, 0, 'main', 100, 100)"""
+    )
+    conn.execute(
+        """INSERT INTO pending_payments
+           (uid, nickname, raw_amount_milli, captain_pending, guard_level_pending,
+            gift_priority_hit, note_pending, first_event_at, updated_at)
+           VALUES ('2002', '小白2', 1000, 0, 0, 1, '', 110, 110)"""
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = QueueCore(db_path, {"min_gift_price": 50})
+    await migrated.open()
+    try:
+        async with migrated._lock:
+            p = migrated.db.execute("SELECT * FROM pending_payments WHERE uid='1001'").fetchone()
+            assert p is not None and p["gift_priority_hit"] == 1
+            q = migrated.db.execute("SELECT * FROM queue_entries WHERE uid='2002'").fetchone()
+            assert q is not None and q["gift_priority_hit"] == 1 and q["tier"] == "gift"
+            assert q["raw_amount_milli"] == 2000
+    finally:
+        await migrated.close()
+
+    # 3) P1 升级阻断回归：queue_entries UID 已规范化、但同 UID 的 pending_payments 带空白且命中礼物插队，v1.1.3 开启接收启动不得撞 UNIQUE
+    db_clean_entry = tmp_path / "ws_clean_entry_dirty_pending.db"
+    c2 = QueueCore(db_clean_entry, {"min_gift_price": 50})
+    await c2.open()
+    await c2.close()
+    conn2 = sqlite3.connect(db_clean_entry)
+    conn2.execute(
+        """INSERT INTO queue_entries
+           (uid, nickname, note, tier, guard_level, raw_amount_milli, gift_priority_hit,
+            location, enqueued_at, updated_at)
+           VALUES ('3003', '干净队列行', '', 'free', 0, 0, 0, 'main', 100, 100)"""
+    )
+    conn2.execute(
+        """INSERT INTO pending_payments
+           (uid, nickname, raw_amount_milli, captain_pending, guard_level_pending,
+            gift_priority_hit, note_pending, first_event_at, updated_at)
+           VALUES (' 3003 ', '空白缓冲行', 2000, 0, 0, 1, '备注', 110, 110)"""
+    )
+    conn2.commit()
+    conn2.close()
+
+    migrated2 = QueueCore(db_clean_entry, {"min_gift_price": 50})
+    await migrated2.open()
+    try:
+        async with migrated2._lock:
+            assert migrated2.db.execute("SELECT * FROM pending_payments WHERE uid='3003'").fetchone() is None
+            q3 = migrated2.db.execute("SELECT * FROM queue_entries WHERE uid='3003'").fetchone()
+            assert q3 is not None and q3["gift_priority_hit"] == 1 and q3["tier"] == "gift"
+            assert q3["raw_amount_milli"] == 2000
+    finally:
+        await migrated2.close()
+
+
+@pytest.mark.asyncio
+async def test_rules_min_gift_price_validation_zero_guard_and_pending_drain(tmp_path):
+    from adapters.base import Event
+
+    c = QueueCore(tmp_path / "rules_drain.db", {"min_gift_price": 10})
+    await c.open()
+    try:
+        # 门槛不能改为 0 或负数
+        with pytest.raises(QueueError) as err0:
+            await c.action(ActionBody(
+                request_id="zero-thresh", action="rules", min_gift_price="0"
+            ).model_dump())
+        assert err0.value.status == 422
+
+        # 0 元付费礼物在任何规则下也不应按金额触发插队或压倒舰长排序
+        assert not c._is_amount_priority_hit({"gift_priority_enabled": 1, "gift_amount_enabled": 1, "min_gift_price_milli": 0}, 0)
+        key_free_zero = c._sort_key(
+            {"id": 1, "restore_seq": None, "manual_top_seq": None, "tier": "free",
+             "gift_priority_hit": 0, "guard_level": 0, "raw_amount_milli": 0, "enqueued_at": 10},
+            state={"guard_priority_enabled": 1, "gift_priority_enabled": 1, "priority_order": "gift_first",
+                   "gift_amount_enabled": 1, "min_gift_price_milli": 0},
+        )
+        key_cap = c._sort_key(
+            {"id": 2, "restore_seq": None, "manual_top_seq": None, "tier": "captain",
+             "gift_priority_hit": 0, "guard_level": 3, "raw_amount_milli": 0, "enqueued_at": 20},
+            state={"guard_priority_enabled": 1, "gift_priority_enabled": 1, "priority_order": "gift_first",
+                   "gift_amount_enabled": 1, "min_gift_price_milli": 0},
+        )
+        assert key_cap < key_free_zero
+
+        # 未达旧门槛(10元)的 3 元礼物进入 pending_payments
+        await c.handle_event(Event(
+            source="mock", event_id="ev-low", kind="gift", uid="u_low", nickname="小礼物",
+            paid=True, amount_milli=3000,
+        ))
+        snap_before = await c.snapshot()
+        assert snap_before["main"] == []
+
+        # 下调门槛到 2 元后，accepting=True 时应立即排空并入队
+        await c.action(ActionBody(
+            request_id="lower-thresh", action="rules", min_gift_price="2"
+        ).model_dump())
+        snap_after = await c.snapshot()
+        assert [e["uid"] for e in snap_after["main"]] == ["u_low"]
+        assert snap_after["main"][0]["tier"] == "gift"
+
+        # 撤销应同时回滚队列与门槛
+        await c.action(ActionBody(request_id="undo-thresh", action="undo").model_dump())
+        snap_undo = await c.snapshot()
+        assert snap_undo["main"] == []
+        assert snap_undo["rules"]["min_gift_price"] == "10"
+    finally:
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_zero_min_gift_price_normalized_on_open(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy_zero_thresh.db"
+    c = QueueCore(db_path, {"min_gift_price": 8})
+    await c.open()
+    await c.close()
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE app_state SET min_gift_price_milli=0 WHERE id=1")
+    conn.commit()
+    conn.close()
+
+    c2 = QueueCore(db_path, {"min_gift_price": 8})
+    await c2.open()
+    try:
+        assert (await c2.snapshot())["rules"]["min_gift_price"] == "8"
+    finally:
+        await c2.close()
+
+
+@pytest.mark.asyncio
+async def test_http_set_payment_requires_expected_updated_at(payment_client):
+    client, core = payment_client
+    before = await core.snapshot()
+    resp = await client.post("/api/admin/actions", json={
+        "request_id": "missing-cas",
+        "action": "set_payment",
+        "uid": "existing",
+        "cycle_id": before["main"][0]["cycle_id"],
+        "amount": "12",
+    })
+    assert resp.status_code == 422
+    assert "expected_updated_at" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_save_setup_failure_preserves_config_qr_session_and_adapter(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "setup_fail.json"
+    cfg_path.write_text(json.dumps({
+        "host": "127.0.0.1",
+        "port": 8000,
+        "adapter": "mock",
+        "database_path": str(tmp_path / "setup_fail.db"),
+        "admin_token": "setup-admin-tok-1234",
+        "overlay_token": "setup-overlay-tok-1234",
+    }), encoding="utf-8")
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("LIVE_QUEUE_DISABLE_UPDATE_CHECK", "1")
+    from app import load_config
+
+    saved_bootstrap = getattr(app.state, "bootstrap_config", None)
+    app.state.bootstrap_config = load_config()
+    try:
+        async with app.router.lifespan_context(app):
+            app.state.qr_sessions["qr-retry-1"] = {
+                "qrcode_key": "qk",
+                "created_at": time.monotonic(),
+                "status": "confirmed",
+                "sessdata": "qr-sess",
+                "buvid3": "qr-b3",
+                "uid": 999,
+            }
+
+            # 先插入兼容旧模式的数字 UID 队列/缓冲/撤销记录：若 _persist_config 失败，数据必须零损失
+            from adapters.base import Event
+            await app.state.core.handle_event(Event(
+                source="mock", event_id="ev-keep-1", kind="danmaku", uid="12345", nickname="旧观众",
+                text="排队 测试",
+            ))
+            assert len((await app.state.core.snapshot())["main"]) == 1
+
+            import app as app_mod
+            orig_persist = app_mod._persist_config
+
+            def fail_persist(_cfg):
+                raise OSError("disk full")
+
+            monkeypatch.setattr(app_mod, "_persist_config", fail_persist)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer setup-admin-tok-1234"},
+            ) as client:
+                r1 = await client.post("/api/admin/setup", json={
+                    "adapter": "bilibili_web",
+                    "room_id": "101",
+                    "qr_id": "qr-retry-1",
+                    "clear_legacy_uids": True,
+                })
+                assert r1.status_code == 500
+                # 配置、qr_id、原适配器及队列行必须全部原样保留
+                assert len((await app.state.core.snapshot())["main"]) == 1
+                assert app.state.config["adapter"] == "mock"
+                assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+                assert "qr-retry-1" in app.state.qr_sessions
+
+                # 2) 若配置持久化成功但 set_adapter_status 在清理前失败，数据、配置和 qr_id 也必须全部保留
+                monkeypatch.setattr(app_mod, "_persist_config", orig_persist)
+                orig_status = app.state.core.set_adapter_status
+
+                async def boom_status(_status):
+                    raise RuntimeError("injected status error")
+
+                monkeypatch.setattr(app.state.core, "set_adapter_status", boom_status)
+                r2 = await client.post("/api/admin/setup", json={
+                    "adapter": "bilibili_web",
+                    "room_id": "101",
+                    "qr_id": "qr-retry-1",
+                    "clear_legacy_uids": True,
+                })
+                assert r2.status_code == 500
+                assert len((await app.state.core.snapshot())["main"]) == 1
+                assert app.state.config["adapter"] == "mock"
+                assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+                assert "qr-retry-1" in app.state.qr_sessions
+
+                # 3) 若清理 UID 本身失败，事务回滚且配置、qr_id 和原适配器全部恢复
+                monkeypatch.setattr(app.state.core, "set_adapter_status", orig_status)
+
+                async def boom_clear(_adapter):
+                    raise RuntimeError("injected db error")
+
+                monkeypatch.setattr(app.state.core, "clear_mismatched_adapter_uids", boom_clear)
+                r3 = await client.post("/api/admin/setup", json={
+                    "adapter": "bilibili_web",
+                    "room_id": "101",
+                    "qr_id": "qr-retry-1",
+                    "clear_legacy_uids": True,
+                })
+                assert r3.status_code == 500
+
+            assert len((await app.state.core.snapshot())["main"]) == 1
+            assert app.state.config["adapter"] == "mock"
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+            assert "qr-retry-1" in app.state.qr_sessions
+            assert app.state.adapter_task is not None and not app.state.adapter_task.done()
+
+            # 4) 若等待旧任务退出期间 / 持久化线程执行期间 / 清理期间请求被取消（CancelledError），均须中断且完整回滚
+            import asyncio
+            import threading
+
+            # 4a) 等待 old_task 退出时被取消：外层 CancelledError 不得被吞掉
+            monkeypatch.setattr(app.state.core, "set_adapter_status", orig_status)
+            clear_called = False
+
+            async def track_clear(_adapter):
+                nonlocal clear_called
+                clear_called = True
+                return 0
+
+            monkeypatch.setattr(app.state.core, "clear_mismatched_adapter_uids", track_clear)
+            old_running = app.state.adapter_task
+            if old_running is not None:
+                old_running.cancel()
+                try:
+                    await old_running
+                except BaseException:
+                    pass
+
+            slow_stop_entered = asyncio.Event()
+            slow_stop_release = asyncio.Event()
+
+            async def stubborn_old_adapter():
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    slow_stop_entered.set()
+                    await slow_stop_release.wait()
+
+            app.state.adapter_task = asyncio.create_task(stubborn_old_adapter())
+            setup_task_a = asyncio.create_task(app_mod.save_setup(
+                app_mod.SetupBody(
+                    adapter="bilibili_web", room_id="101", qr_id="qr-retry-1", clear_legacy_uids=True
+                ),
+                SimpleNamespace(app=app),
+            ))
+            await slow_stop_entered.wait()
+            setup_task_a.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await setup_task_a
+            slow_stop_release.set()
+            assert not clear_called
+            assert app.state.config["adapter"] == "mock"
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+            assert "qr-retry-1" in app.state.qr_sessions
+            assert app.state.adapter_task is not None and not app.state.adapter_task.done()
+
+            # 4b) _persist_config 线程仍在执行时请求被取消：回滚必须等待写线程结束再恢复，不被后落盘的新配置覆写
+            persist_entered = threading.Event()
+            persist_release = threading.Event()
+
+            def slow_persist(cfg):
+                persist_entered.set()
+                persist_release.wait(timeout=2.0)
+                orig_persist(cfg)
+
+            monkeypatch.setattr(app_mod, "_persist_config", slow_persist)
+            setup_task_b = asyncio.create_task(app_mod.save_setup(
+                app_mod.SetupBody(
+                    adapter="bilibili_web", room_id="101", qr_id="qr-retry-1", clear_legacy_uids=True
+                ),
+                SimpleNamespace(app=app),
+            ))
+            while not persist_entered.is_set():
+                await asyncio.sleep(0.01)
+            setup_task_b.cancel()
+            # 稍后放行后台写线程，模拟线程晚于 CancelledError 触发结束的场景
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.05, persist_release.set)
+            with pytest.raises(asyncio.CancelledError):
+                await setup_task_b
+            assert app.state.config["adapter"] == "mock"
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+            assert "qr-retry-1" in app.state.qr_sessions
+            assert app.state.adapter_task is not None and not app.state.adapter_task.done()
+
+            # 4c) clear_mismatched_adapter_uids 期间被取消
+            monkeypatch.setattr(app_mod, "_persist_config", orig_persist)
+
+            async def cancel_mid_clear(_adapter):
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(app.state.core, "clear_mismatched_adapter_uids", cancel_mid_clear)
+            with pytest.raises(asyncio.CancelledError):
+                await app_mod.save_setup(
+                    app_mod.SetupBody(
+                        adapter="bilibili_web", room_id="101", qr_id="qr-retry-1", clear_legacy_uids=True
+                    ),
+                    SimpleNamespace(app=app),
+                )
+            assert app.state.config["adapter"] == "mock"
+            assert json.loads(cfg_path.read_text(encoding="utf-8"))["adapter"] == "mock"
+            assert "qr-retry-1" in app.state.qr_sessions
+            assert app.state.adapter_task is not None and not app.state.adapter_task.done()
+
+            # 5) 若全部生效后刷新 UID 统计失败，接口仍应返回 200（不再误报 500）
+            async def ok_clear(_adapter):
+                return 0
+
+            async def boom_counts():
+                raise RuntimeError("transient count fail")
+
+            monkeypatch.setattr(app.state.core, "clear_mismatched_adapter_uids", ok_clear)
+            monkeypatch.setattr(app.state.core, "adapter_uid_counts", boom_counts)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer setup-admin-tok-1234"},
+            ) as client:
+                r4 = await client.post("/api/admin/setup", json={
+                    "adapter": "bilibili_web",
+                    "room_id": "101",
+                    "qr_id": "qr-retry-1",
+                })
+                assert r4.status_code == 200
+                assert "qr-retry-1" not in app.state.qr_sessions
+    finally:
+        app.state.bootstrap_config = saved_bootstrap
+
+
+def test_stop_launcher_headless_error_avoids_messagebox_and_skips_windowsapps(launcher_env, monkeypatch):
+    env = launcher_env
+    monkeypatch.setenv("LIVE_QUEUE_HEADLESS", "1")
+    env.config.write_text("{bad-json", encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        exec(launcher_code("停止憨批排队机.vbs"), {})
+    assert stopped.value.code == 1
+    env.messagebox.assert_not_called()
+    assert "config.json 格式错误" in (env.root / "live-queue.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 原生 cscript.exe 验证 WindowsApps 路径段规则")
+def test_vbs_windowsapps_segment_matching_allows_custom_folder_and_skips_store_stub(tmp_path):
+    import os
+
+    cscript = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
+    src_vbs = ROOT / "启动憨批排队机.vbs"
+    store_dir = tmp_path / "WindowsApps"
+    store_dir.mkdir()
+    (store_dir / "pythonw.exe").write_bytes(b"")
+
+    safe_dir = tmp_path / "my-windowsapps-backup"
+    safe_dir.mkdir()
+    # 使用真实 python.exe 复制伪装名仅验证 ResolvePythonwPath 放行自定义目录段、同时跳过 \WindowsApps\ 空壳
+    fake_safe_pyw = safe_dir / "pythonw.exe"
+    fake_safe_pyw.write_bytes(b"")
+    src_dir = tmp_path / "app_dir"
+    src_dir.mkdir()
+    captured_probe_vbs = launcher_text("启动憨批排队机.vbs").replace(
+        'CanRunSourceDeps = False\nEnd Function',
+        'CanRunSourceDeps = False\n  WScript.StdErr.WriteLine "RESOLVED=" & resolvedPyw\nEnd Function',
+    )
+    (src_dir / "启动憨批排队机.vbs").write_bytes(captured_probe_vbs.encode("utf-16"))
+    res_safe = subprocess.run(
+        [str(cscript), "//nologo", str(src_dir / "启动憨批排队机.vbs"), "--preflight"],
+        cwd=str(src_dir),
+        env={"SystemRoot": os.environ["SystemRoot"], "PATH": f"{store_dir};{safe_dir};{cscript.parent}"},
+        capture_output=True, timeout=10, creationflags=0x08000000,
+    )
+    err_txt = res_safe.stderr.decode("gbk", errors="replace")
+    assert res_safe.returncode == 1
+    assert f"RESOLVED={fake_safe_pyw}" in err_txt
+
+    # 验证停止脚本无依赖隔离环境下 headless 返回 1 并输出明确提示
+    stop_dir = tmp_path / "stop_no_env"
+    stop_dir.mkdir()
+    (stop_dir / "停止憨批排队机.vbs").write_bytes((ROOT / "停止憨批排队机.vbs").read_bytes())
+    res_stop = subprocess.run(
+        [str(cscript), "//nologo", str(stop_dir / "停止憨批排队机.vbs")],
+        cwd=str(stop_dir),
+        env={"SystemRoot": os.environ["SystemRoot"], "PATH": f"{store_dir};{cscript.parent}", "LIVE_QUEUE_HEADLESS": "1"},
+        capture_output=True, timeout=10, creationflags=0x08000000,
+    )
+    stop_out = res_stop.stdout.decode("gbk", errors="replace") + res_stop.stderr.decode("gbk", errors="replace")
+    assert res_stop.returncode == 1 and "pythonw.exe" in stop_out

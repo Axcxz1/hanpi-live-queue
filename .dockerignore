@@ -18,3 +18,4 @@ tests/
 *.bat
 *.md
 *.txt
+!requirements.txt

@@ -44,3 +44,7 @@ jobs:
         run: |
           node tests/test_overlay_scroll.cjs
           node tests/test_common_js.cjs
+
+      - name: Verify Docker build context and Dockerfile
+        if: matrix.python-version == '3.12'
+        run: docker build -t hanpi-live-queue:ci-check .

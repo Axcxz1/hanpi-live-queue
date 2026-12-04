@@ -4,6 +4,22 @@
 
 ---
 
+## v1.1.3（2026-12-04 · Docker 构建修复与全仓一致性/安全加固）
+
+### 修复与加固
+- **修复 Docker 构建上下文缺失 `requirements.txt`**（[.dockerignore](.dockerignore)、[.github/workflows/ci.yml](.github/workflows/ci.yml)）：在 `.dockerignore` 显式追加 `!requirements.txt` 放行依赖清单，避免 `Dockerfile` 构建失败，并在 CI 与单元测试补齐自动化校验。
+- **队列迁移与规则门槛修复**（[queue_core.py](queue_core.py)、[app.py](app.py)、[static/admin.html](static/admin.html)）：
+  - `_migrate_whitespace_uids()` 重插/合并 `pending_payments` 与 `queue_entries` 时完整保留并合并 `gift_priority_hit`。
+  - 禁止将按金额礼物插队门槛设为 `0` 元，并在 `_is_amount_priority_hit()` / `_recompute_gift_tiers()` / `_drain_pending()` 兜底要求金额与门槛均大于 0；下调门槛后若开启接收则立即自动排空已达标缓冲用户。
+  - `/api/admin/actions` 对 `set_payment` 强制要求携带 `expected_updated_at`，并加固 `app.py` 生命周期及热切换异常清理。
+- **前端断线重连防旧实例倒灌与更新轮询闭环**（[static/common.js](static/common.js)、[update_checker.py](update_checker.py)、[static/admin.html](static/admin.html)）：
+  - `common.js` 在 WS 重连期间继续拦截更早发起的滞留 HTTP 快照响应，避免旧 `instance_id` 状态回流；补齐 `tests/test_common_js.cjs` 回归用例。
+  - `UpdateManager.check_once()` 将总墙钟超时覆盖至锁等待阶段；`save_update_preferences` 重开检查立即返回 `checking` 状态并触发前端续查轮询；`safe_release_url()` 严格校验路径边界防前缀碰撞与路径穿越。
+- **适配器安全边界与 Windows 脚本一致性**（[adapters/base.py](adapters/base.py)、[adapters/bilibili_web.py](adapters/bilibili_web.py)、[adapters/bilibili.py](adapters/bilibili.py)、[启动憨批排队机.vbs](启动憨批排队机.vbs)、[停止憨批排队机.vbs](停止憨批排队机.vbs)）：扫码跨域请求逐跳验证受信任域名，严格校验服务端下发的 WSS 主机/端口及 Brotli 流式解压；VBS 精确按 `\windowsapps\` 目录段避开商店空壳，并为停止脚本统一补齐无头模式日志守卫。
+- **文档同步**（[docs/rules.md](docs/rules.md)、[使用说明.txt](使用说明.txt)、[README.md](README.md)）：对齐保留区身份修改条件说明、启动失败弹窗文案及最新测试基线。
+
+---
+
 ## v1.1.2（2026-12-04 · 启动器 0 参数热修与多项边界加固）
 
 ### 修复与加固

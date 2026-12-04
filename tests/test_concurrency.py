@@ -2092,11 +2092,12 @@ async def test_custom_rules_medal_level_gift_priority_named_gift_and_blind_box_m
         await act(c, "undo")
         assert (await c.snapshot())["display"]["announcement_font_size"] == 22
 
-        # 6. 大航海优先开关 & 大航海 vs 礼物插队二选一排序
-        await act(c, "clear_main", expected_revision=(await c.snapshot())["revision"])
+        # 6. 大航海优先开关 & 大航海 vs 礼物插队二选一排序（下调门槛到 5 元先自动排空 u_amt5）
         await act(c, "rules", require_medal=False, require_guard=False,
                   guard_priority_enabled=True, gift_priority_enabled=True,
                   priority_order="guard_first", gift_amount_enabled=True, min_gift_price="5")
+        assert "u_amt5" in await entries(c)
+        await act(c, "clear_main", expected_revision=(await c.snapshot())["revision"])
         await c.handle_event(event("p_fan", text="排队"))
         await c.handle_event(event("p_cap", text="排队", guard_level=3))
         await c.handle_event(event("p_gift", "gift", paid=True, amount_milli=20_000))
