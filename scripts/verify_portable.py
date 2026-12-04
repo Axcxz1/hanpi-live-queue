@@ -93,6 +93,7 @@ def verify_zip(zip_path: pathlib.Path, port: int = 0) -> None:
             "PATH": r"C:\Windows\System32",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONUTF8": "1",
+            "LIVE_QUEUE_DISABLE_UPDATE_CHECK": "1",
         }
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -115,6 +116,10 @@ def verify_zip(zip_path: pathlib.Path, port: int = 0) -> None:
 
             _, setup_data = api_json(opener, f"http://127.0.0.1:{target_port}/api/admin/setup", admin_headers)
             assert setup_data["needs_setup"] is True and setup_data["adapter"] == "mock"
+
+            st_upd, upd_data = api_json(opener, f"http://127.0.0.1:{target_port}/api/admin/update", admin_headers)
+            assert st_upd == 200 and upd_data["enabled"] is True and upd_data["current_version"].startswith("v")
+            assert upd_data["should_notify"] is False and upd_data["status"] == "idle"
 
             _, link_before = api_json(opener, f"http://127.0.0.1:{target_port}/api/admin/overlay-link", admin_headers)
             assert link_before["persistent"] is False and link_before["boot_url"] == ""

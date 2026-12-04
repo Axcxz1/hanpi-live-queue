@@ -122,7 +122,8 @@ def build_portable(version: str, output_dir: pathlib.Path, cache_dir: pathlib.Pa
         root_files = [
             "LICENSE", "README.md", "使用说明.txt", "CHANGELOG.md",
             "app.py", "config.example.json", "queue_core.py",
-            "requirements.txt", "schema.sql",
+            "schema.sql", "update_checker.py", "version.py",
+            "requirements.txt",
             "启动憨批排队机.vbs", "停止憨批排队机.vbs",
         ]
         for rel in root_files:
@@ -157,7 +158,7 @@ def build_portable(version: str, output_dir: pathlib.Path, cache_dir: pathlib.Pa
             [
                 str(runtime / "python.exe"), "-B", "-c",
                 "import sys, fastapi, uvicorn, sqlite3, httpx, websockets, segno, brotli, "
-                "app, queue_core, adapters.bilibili, adapters.bilibili_web; "
+                "app, queue_core, update_checker, version, adapters.bilibili, adapters.bilibili_web; "
                 "print('PORTABLE_IMPORT_OK', sys.executable)",
             ],
             cwd=str(stage),

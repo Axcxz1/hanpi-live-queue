@@ -161,6 +161,8 @@ class QueueCore:
                     ("overlay_scroll_speed", "INTEGER NOT NULL DEFAULT 24"),
                     ("overlay_theme", "TEXT NOT NULL DEFAULT 'starlight'"),
                     ("overlay_opacity", "INTEGER NOT NULL DEFAULT 90"),
+                    ("update_check_enabled", "INTEGER NOT NULL DEFAULT 1"),
+                    ("ignored_update_version", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if name not in columns:
                         self.db.execute(f"ALTER TABLE app_state ADD COLUMN {name} {col_def}")
@@ -1727,3 +1729,45 @@ class QueueCore:
             if snapshot is not None:
                 self._publish(snapshot)
             return removed
+
+    async def get_update_preferences(self) -> tuple[bool, str]:
+        """读取控制台更新提醒开关与已跳过版本号。"""
+        async with self._lock:
+            self.db.execute("BEGIN")
+            try:
+                st = self._state()
+                enabled = bool(st["update_check_enabled"])
+                ignored = str(st["ignored_update_version"] or "")
+                self.db.execute("COMMIT")
+                return enabled, ignored
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
+    async def set_update_preferences(
+        self,
+        *,
+        enabled: bool | None = None,
+        ignored_version: str | None = None,
+    ) -> tuple[bool, str]:
+        """原子更新控制台更新提醒开关或已跳过版本号（不触发队列撤销/OBS 广播）。"""
+        async with self._lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                st = self._state()
+                next_enabled = bool(st["update_check_enabled"]) if enabled is None else bool(enabled)
+                if ignored_version is None:
+                    next_ignored = str(st["ignored_update_version"] or "")
+                else:
+                    next_ignored = self._clean_text(ignored_version, 64)
+                self.db.execute(
+                    "UPDATE app_state SET update_check_enabled=?, ignored_update_version=? WHERE id=1",
+                    (int(next_enabled), next_ignored),
+                )
+                self.db.execute("COMMIT")
+                return next_enabled, next_ignored
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise

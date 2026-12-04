@@ -61,7 +61,7 @@
     .author-pill img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
     .muted { color: #9aa7c7; }
     .small { font-size: 12px; }
-    button {
+    button, .action-link {
       background: #242b52;
       color: #e8eefc;
       border: 1px solid rgba(165, 180, 252, 0.30);
@@ -69,17 +69,21 @@
       padding: 8px 13px;
       font: inherit;
       cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       transition: background .15s, border-color .15s, transform .1s;
     }
-    button:hover:not(:disabled) { background: #313b6e; border-color: rgba(186, 230, 253, 0.48); }
+    button:hover:not(:disabled), .action-link:hover { background: #313b6e; border-color: rgba(186, 230, 253, 0.48); }
     button:disabled { opacity: .4; cursor: not-allowed; }
-    button.primary {
+    button.primary, .action-link.primary {
       background: linear-gradient(135deg, #0284c7, #4f46e5);
       border-color: rgba(147, 229, 255, 0.52);
       color: #fff;
       font-weight: 600;
     }
-    button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+    button.primary:hover:not(:disabled), .action-link.primary:hover { filter: brightness(1.08); }
     button.gold {
       background: linear-gradient(135deg, #fde68a, #f59e0b);
       border-color: #fde68a;
@@ -150,6 +154,11 @@
     .empty { color: #8a99bf; text-align: center; padding: 24px 8px 10px; }
     .feedback { padding: 10px 14px; border-radius: 10px; margin-top: 12px; background: rgba(14, 116, 144, 0.30); border: 1px solid rgba(125, 211, 252, 0.32); color: #bae6fd; overflow-wrap: anywhere; }
     .feedback.error { background: rgba(136, 19, 55, 0.42); border-color: rgba(253, 164, 175, 0.42); color: #fecdd3; }
+    .update-banner { margin-top: 12px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-color: rgba(125, 211, 252, 0.55); background: linear-gradient(120deg, rgba(14, 116, 144, 0.34), rgba(29, 32, 66, 0.94)); }
+    .update-banner-body { min-width: 240px; flex: 1; }
+    .update-banner-title { font-weight: 750; color: #e0f2fe; font-size: 14px; }
+    .update-banner-notes { color: #cbd5e1; font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+    .update-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(165, 180, 252, 0.18); }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .space-top { margin-top: 14px; }
     summary { cursor: pointer; font-size: 15px; font-weight: 700; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -437,7 +446,7 @@
       <div class="brand-row">
         <img src="/static/author-avatar.jpg" alt="B站UP 一个憨批_" class="author-avatar">
         <div>
-          <p class="eyebrow">✦ 憨批排队机 · BY B站UP 一个憨批_</p>
+          <p class="eyebrow">✦ 憨批排队机 {{ updateInfo.current_version }} · BY B站UP 一个憨批_</p>
           <h1>憨批排队机 · 主播控制台</h1>
         </div>
       </div>
@@ -451,6 +460,19 @@
         <button class="danger" @click="shutdownServer" :disabled="shuttingDown || shutDown">{{ shutDown ? '已关闭' : (shuttingDown ? '关闭中…' : '关闭排队机') }}</button>
       </div>
     </header>
+
+    <section v-if="updateInfo.should_notify && !updateBannerDismissed && !shutDown" class="panel update-banner" role="status" aria-label="版本更新提示">
+      <div class="update-banner-body">
+        <div class="update-banner-title">发现新版本 {{ updateInfo.latest_version }}（当前 {{ updateInfo.current_version }}）</div>
+        <p v-if="updateInfo.notes_preview" class="update-banner-notes">{{ updateInfo.notes_preview }}</p>
+      </div>
+      <div class="actions">
+        <a v-if="updateInfo.release_url" class="action-link primary" :href="updateInfo.release_url" target="_blank" rel="noopener noreferrer">前往下载更新</a>
+        <button type="button" :disabled="updateSaving" @click="skipThisUpdateVersion">不再提醒该版本</button>
+        <button type="button" :disabled="updateSaving" @click="disableUpdateReminder">关闭更新提醒</button>
+        <button type="button" @click="updateBannerDismissed = true">本次暂不</button>
+      </div>
+    </section>
 
     <div v-if="overlayUrl" class="space-top">
       <label>OBS / 直播姬展示链接<input :value="overlayUrl" readonly @focus="$event.target.select()" aria-label="OBS 展示页完整链接"></label>
@@ -744,6 +766,22 @@
 
         <p v-if="setupForm.adapter === 'mock'" class="hint space-top">离线体验模式不连接外网直播间，保存后会生成本机固定配置，可直接使用页面底部「本地测试模拟器」与 OBS 展示页。</p>
 
+        <div class="update-box">
+          <div class="section-title" style="gap:8px">
+            <strong>版本与更新提醒（当前 {{ updateInfo.current_version }}）</strong>
+            <button type="button" :disabled="updateChecking || updateSaving" @click="checkUpdatesNow">{{ updateChecking ? '检查中…' : '立即检查更新' }}</button>
+          </div>
+          <label class="rule-check space-top">
+            <input type="checkbox" :checked="updateInfo.enabled" :disabled="updateSaving" @change="toggleUpdateEnabled($event.target.checked)">
+            <span>启动排队机时自动检查新版本（仅后台只读查询 GitHub Releases，不上传本机数据）</span>
+          </label>
+          <p v-if="updateInfo.ignored_version" class="hint space-top">
+            已跳过 {{ updateInfo.ignored_version }} 的更新提示
+            <button type="button" style="margin-left:8px;padding:2px 8px;font-size:12px" :disabled="updateSaving" @click="clearIgnoredUpdate">恢复该版本提醒</button>
+          </p>
+          <p v-if="updateFeedback" class="hint space-top" aria-live="polite">{{ updateFeedback }}</p>
+        </div>
+
         <p v-if="setupError" class="feedback error" role="alert">{{ setupError }}</p>
         <div class="actions space-top" style="justify-content:flex-end">
           <button type="button" :disabled="setupSaving" @click="setupDialog.close()">{{ setupState.needs_setup ? '稍后再说' : '取消' }}</button>
@@ -864,6 +902,23 @@
         });
         const nowMs = ref(Date.now());
         let clockTimer = null;
+        let updateRetryTimer = null;
+        const updateInfo = reactive({
+          current_version: 'v1.2.0',
+          enabled: true,
+          ignored_version: '',
+          status: 'idle',
+          has_update: false,
+          is_ignored: false,
+          should_notify: false,
+          latest_version: '',
+          release_url: '',
+          notes_preview: '',
+          checked_at: 0,
+          error: '',
+        });
+        const updateBannerDismissed = ref(false);
+        const updateChecking = ref(false), updateSaving = ref(false), updateFeedback = ref('');
         const setupDialog = ref(null);
         const setupSaving = ref(false), setupError = ref('');
         const setupState = reactive({
@@ -1065,6 +1120,100 @@
             setupSaving.value = false;
           }
         }
+        function applyUpdateData(data) {
+          if (!data || typeof data !== 'object') return;
+          Object.assign(updateInfo, {
+            current_version: data.current_version || updateInfo.current_version,
+            enabled: Boolean(data.enabled),
+            ignored_version: data.ignored_version || '',
+            status: data.status || 'idle',
+            has_update: Boolean(data.has_update),
+            is_ignored: Boolean(data.is_ignored),
+            should_notify: Boolean(data.should_notify),
+            latest_version: data.latest_version || '',
+            release_url: data.release_url || updateInfo.release_url,
+            notes_preview: data.notes_preview || '',
+            checked_at: Number(data.checked_at || 0),
+            error: data.error || '',
+          });
+        }
+        async function loadUpdateStatus(allowRetry = false) {
+          try {
+            const data = await LiveQueue.request('/api/admin/update');
+            applyUpdateData(data);
+            if (allowRetry && data.enabled && data.status === 'checking' && !updateRetryTimer) {
+              updateRetryTimer = setTimeout(() => {
+                updateRetryTimer = null;
+                loadUpdateStatus(false);
+              }, 1500);
+            }
+          } catch (_) {
+            // 启动态拉取更新信息失败保持静默，不影响直播控队主流程。
+          }
+        }
+        async function checkUpdatesNow() {
+          if (updateChecking.value) return;
+          updateChecking.value = true;
+          updateFeedback.value = '';
+          try {
+            const data = await LiveQueue.request('/api/admin/update/check', { method: 'POST', body: {} });
+            applyUpdateData(data);
+            if (data.status === 'error') {
+              updateFeedback.value = data.error || '暂时无法连接 GitHub，请稍后再试。';
+            } else if (data.has_update) {
+              updateBannerDismissed.value = false;
+              updateFeedback.value = `检测到新版本 ${data.latest_version}${data.is_ignored ? '（此前已设为不再提醒）' : ''}。`;
+            } else {
+              updateFeedback.value = `当前已是最新版本（${data.current_version}）。`;
+            }
+          } catch (failure) {
+            updateFeedback.value = failure.message;
+          } finally {
+            updateChecking.value = false;
+          }
+        }
+        async function saveUpdatePreferences(payload, tip = '') {
+          if (updateSaving.value) return;
+          updateSaving.value = true;
+          error.value = '';
+          try {
+            const data = await LiveQueue.request('/api/admin/update/preferences', { method: 'POST', body: payload });
+            applyUpdateData(data);
+            if (tip) {
+              notice.value = tip;
+              updateFeedback.value = tip;
+            }
+          } catch (failure) {
+            error.value = failure.message;
+          } finally {
+            updateSaving.value = false;
+          }
+        }
+        function skipThisUpdateVersion() {
+          if (!updateInfo.latest_version) return;
+          return saveUpdatePreferences(
+            { ignored_version: updateInfo.latest_version },
+            `已跳过 ${updateInfo.latest_version} 更新提醒，后续发布更高版本时仍会通知。`,
+          );
+        }
+        function disableUpdateReminder() {
+          return saveUpdatePreferences(
+            { enabled: false },
+            '已关闭启动自动更新提醒，可在「接入设置」中随时重新开启。',
+          );
+        }
+        function toggleUpdateEnabled(nextEnabled) {
+          return saveUpdatePreferences(
+            { enabled: Boolean(nextEnabled) },
+            nextEnabled ? '已开启启动时自动检查新版本。' : '已关闭启动时自动检查新版本。',
+          );
+        }
+        function clearIgnoredUpdate() {
+          return saveUpdatePreferences(
+            { ignored_version: '' },
+            '已恢复该版本的更新提醒。',
+          );
+        }
         function onBeforeUnload(event) {
           if (!shutDown.value) {
             event.preventDefault();
@@ -1075,9 +1224,11 @@
           clockTimer = setInterval(() => { nowMs.value = Date.now(); }, 15000);
           window.addEventListener('beforeunload', onBeforeUnload);
           loadSetup(true);
+          loadUpdateStatus(true);
         });
         onUnmounted(() => {
           clearInterval(clockTimer);
+          if (updateRetryTimer) clearTimeout(updateRetryTimer);
           stopQrPoll();
           window.removeEventListener('beforeunload', onBeforeUnload);
         });
@@ -1454,6 +1605,8 @@
           setupDialog, setupState, setupForm, setupSaving, setupError, setupModeSwitchWarning,
           isLegacyMismatchUid, mismatchedTargetCount, mismatchedTargetDetail,
           adapterLabel, openSetup, onSetupClose, saveSetup,
+          updateInfo, updateBannerDismissed, updateChecking, updateSaving, updateFeedback,
+          checkUpdatesNow, skipThisUpdateVersion, disableUpdateReminder, toggleUpdateEnabled, clearIgnoredUpdate,
           qrImage, qrStatus, qrMessage, qrUid, qrLoading, startQrLogin,
           clearQueue, addUser, simulate, copyOverlay, tierName: LiveQueue.tierName,
           tierClass: LiveQueue.tierClass, timeText: LiveQueue.timeText };

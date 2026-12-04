@@ -9,7 +9,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py queue_core.py schema.sql ./
+COPY app.py queue_core.py schema.sql update_checker.py version.py ./
 COPY adapters ./adapters
 COPY static ./static
 

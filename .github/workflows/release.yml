@@ -59,6 +59,10 @@ jobs:
         run: |
           $ver = if ($env:REF_TYPE -eq "tag") { $env:TAG_NAME } else { $env:INPUT_VERSION }
           $ver = $ver -replace '^V(?=\d)', 'v'
+          if ($env:REF_TYPE -eq "tag") {
+            python -c "import sys; from version import APP_VERSION, tag_matches_app_version; ok = tag_matches_app_version(sys.argv[1]); print(f'Tag {sys.argv[1]} vs APP_VERSION={APP_VERSION}: {ok}'); sys.exit(0 if ok else 1)" $ver
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           python scripts/build_portable.py --version $ver --output-dir dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

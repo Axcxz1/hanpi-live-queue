@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS app_state (
     overlay_scroll_speed INTEGER NOT NULL DEFAULT 24 CHECK (overlay_scroll_speed BETWEEN 0 AND 200),
     overlay_theme TEXT NOT NULL DEFAULT 'starlight' CHECK (overlay_theme IN ('starlight', 'glass', 'cyber', 'gold')),
     overlay_opacity INTEGER NOT NULL DEFAULT 90 CHECK (overlay_opacity BETWEEN 30 AND 100),
+    update_check_enabled INTEGER NOT NULL DEFAULT 1 CHECK (update_check_enabled IN (0, 1)),
+    ignored_update_version TEXT NOT NULL DEFAULT '',
     revision INTEGER NOT NULL DEFAULT 0,
     operation_seq INTEGER NOT NULL DEFAULT 0,
     last_time_ms INTEGER NOT NULL DEFAULT 0

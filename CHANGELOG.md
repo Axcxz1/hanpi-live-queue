@@ -4,12 +4,18 @@
 
 ---
 
-## 未发布 / Unreleased
+## v1.2.0（2026-12-04 · 启动检查更新与自动化发版完善）
+
+### 新增功能
+- **控制台轻量版本更新检查与控制**（[version.py](version.py)、[update_checker.py](update_checker.py)、[app.py](app.py)、[static/admin.html](static/admin.html)）：
+  - 服务启动后在后台异步只读查询 GitHub Releases 最新版本（4 秒超时、断网/限流静默忽略且绝不推送到 OBS 展示页）。
+  - 检测到更高正式版本时仅在主播控制台顶部提示更新横幅，支持 **前往下载更新**、**不再提醒该版本**、**关闭更新提醒** 与 **本次暂不**；更新开关（`update_check_enabled`）与已忽略版本（`ignored_update_version`）持久化存储在 `queue.db` 的 `app_state` 表（[schema.sql](schema.sql)、[queue_core.py](queue_core.py) 自动迁移），可在「接入设置」底部随时恢复或点击「立即检查更新」。
+- **发版版本号单一事实源门控**（[version.py](version.py)、[.github/workflows/release.yml](.github/workflows/release.yml)）：打 `v*` 标签自动发布时校验代码 `APP_VERSION` 与 Tag 一致，防止升级提示错位。
 
 ### 工程与发布流水线加固
 - **Release Tag 大小写兼容与文件名归一化**（[.github/workflows/release.yml](.github/workflows/release.yml)、[scripts/build_portable.py](scripts/build_portable.py)）：触发器与发布门控同时兼容 `v*` 与 `V*`，构建时自动将 `V1.x.y` 前缀归一化为小写 `v1.x.y`，防止大小写差异导致发布流水线静默跳过；后续统一采用小写 `v*` 标签发版。
 - **CI Python 多版本兼容矩阵**（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：将测试工作流扩展为 `Python 3.10 / 3.11 / 3.12` 并行矩阵（`fail-fast: false`），让 [README.md](README.md) 声明的 `Python 3.10+` 兼容区间获得持续机器验证。
-- **文档口径与历史记录同步**（[README.md](README.md)、[CHANGELOG.md](CHANGELOG.md)）：将测试基线说明下移至测试章节并注明“含参数化展开”，同时补全 `v1.1.0`（`2026-12-04`）与 `v1.0.0`（`2026-11-28`）准确发布日期。
+- **文档口径与历史记录同步**（[README.md](README.md)、[CHANGELOG.md](CHANGELOG.md)、[使用说明.txt](使用说明.txt)）：将测试基线说明下移至测试章节并注明“含参数化展开”，同时补全 `v1.1.0`（`2026-12-04`）与 `v1.0.0`（`2026-11-28`）准确发布日期。
 
 ---
 

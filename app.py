@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from adapters.base import describe_adapter_error
 from adapters.mock import MockAdapter
 from queue_core import QueueCore, QueueError
+from update_checker import UpdateManager
+from version import APP_VERSION
 
 ROOT = Path(__file__).resolve().parent
 log = logging.getLogger(__name__)
@@ -134,6 +136,12 @@ class SetupBody(BaseModel):
     buvid3: str = Field(default="", max_length=256)
     qr_id: str = Field(default="", max_length=128)
     clear_legacy_uids: bool = False
+
+
+class UpdatePreferencesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool | None = None
+    ignored_version: str | None = Field(default=None, max_length=64)
 
 
 def _initial_adapter_status(adapter_name: str) -> dict:
@@ -402,6 +410,17 @@ async def lifespan(app: FastAPI):
     app.state.qr_sessions = {}
     app.state.adapter_lock = asyncio.Lock()
     app.state.adapter_task = _start_adapter_task(adapter, app, 1)
+    update_manager = UpdateManager(
+        current_version=APP_VERSION,
+        fetcher=getattr(app.state, "update_fetcher", None),
+    )
+    app.state.update_manager = update_manager
+    app.state.update_task = None
+    enabled_in_db, _ = await core.get_update_preferences()
+    if _should_auto_check_updates(config, enabled_in_db):
+        app.state.update_task = asyncio.create_task(
+            update_manager.check_once(), name="startup-update-check"
+        )
     local_host = config["host"]
     if local_host in ("0.0.0.0", "::"):
         local_host = "127.0.0.1"
@@ -417,6 +436,11 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        update_task = getattr(app.state, "update_task", None)
+        if update_task is not None:
+            update_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await update_task
         idle_task = getattr(app.state, "idle_shutdown_task", None)
         if idle_task is not None:
             idle_task.cancel()
@@ -730,6 +754,63 @@ async def shutdown(request: Request):
         raise HTTPException(409, "当前启动方式不支持远程停机，请通过启动终端或进程管理器停止")
     log.warning("收到管理端关闭请求，即将优雅停止排队机")
     return {"status": "shutting_down"}
+
+
+def _should_auto_check_updates(config: dict, enabled_in_db: bool) -> bool:
+    if not enabled_in_db:
+        return False
+    if os.environ.get("LIVE_QUEUE_DISABLE_UPDATE_CHECK") == "1":
+        return False
+    if config.get("update_check_enabled") is False:
+        return False
+    return True
+
+
+def _get_update_manager(target_app: FastAPI) -> UpdateManager:
+    manager = getattr(target_app.state, "update_manager", None)
+    if manager is None:
+        manager = UpdateManager(
+            current_version=APP_VERSION,
+            fetcher=getattr(target_app.state, "update_fetcher", None),
+        )
+        target_app.state.update_manager = manager
+    return manager
+
+
+@app.get("/api/admin/update", dependencies=[Depends(require_admin)])
+async def get_update_status(request: Request):
+    manager = _get_update_manager(request.app)
+    enabled, ignored = await request.app.state.core.get_update_preferences()
+    return manager.state_dict(enabled=enabled, ignored_version=ignored)
+
+
+@app.post("/api/admin/update/check", dependencies=[Depends(require_admin)])
+async def check_updates_now(request: Request):
+    manager = _get_update_manager(request.app)
+    await manager.check_once()
+    enabled, ignored = await request.app.state.core.get_update_preferences()
+    return manager.state_dict(enabled=enabled, ignored_version=ignored)
+
+
+@app.post("/api/admin/update/preferences", dependencies=[Depends(require_admin)])
+async def save_update_preferences(body: UpdatePreferencesBody, request: Request):
+    core = request.app.state.core
+    enabled, ignored = await core.set_update_preferences(
+        enabled=body.enabled,
+        ignored_version=body.ignored_version,
+    )
+    manager = _get_update_manager(request.app)
+    if (
+        body.enabled is True
+        and manager.checked_at == 0
+        and _should_auto_check_updates(request.app.state.config, enabled)
+    ):
+        existing = getattr(request.app.state, "update_task", None)
+        if existing is None or existing.done():
+            request.app.state.update_task = asyncio.create_task(
+                manager.check_once(), name="re-enabled-update-check"
+            )
+    return manager.state_dict(enabled=enabled, ignored_version=ignored)
 
 
 @app.websocket("/ws")

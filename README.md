@@ -141,7 +141,7 @@ docker run -d --name live-queue -p 8000:8000 -v "$(pwd)/data:/data" hanpi-live-q
 
 ### 运行全量测试与抗摧残自检
 
-仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检（当前基线包含 `335` 项 Pytest 用例〔含参数化展开〕、`12` 项内存库高并发与异常注入自检以及前端滚动/快照时序回归；[CI](.github/workflows/ci.yml) 在 Python `3.10 / 3.11 / 3.12` 下持续验证）：
+仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检（当前基线包含 `341` 项 Pytest 用例〔含参数化展开〕、`12` 项内存库高并发与异常注入自检以及前端滚动/快照时序回归；[CI](.github/workflows/ci.yml) 在 Python `3.10 / 3.11 / 3.12` 下持续验证）：
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -158,9 +158,11 @@ Windows 用户也可直接双击根目录 `自检.bat` 一键执行自检与 Pyt
 ## 文件结构
 
 ```text
-app.py                          FastAPI 服务、WS 广播、接入向导与热切换
+app.py                          FastAPI 服务、WS 广播、接入向导、热切换与更新接口
 queue_core.py                   线程/协程锁定队列状态机与 SQLite 事务核心
 schema.sql                      SQLite 表结构、唯一约束与触发器
+update_checker.py               后台只读版本检查与跳版/关闭偏好管理
+version.py                      应用版本号与发布链接单一事实源
 adapters/
   base.py                       统一事件模型、弹幕指令解析与 WS 代理兼容辅助
   bilibili.py                   B 站官方开放平台适配器
@@ -181,6 +183,7 @@ tests/
   test_bilibili_adapter.py      开放平台协议、签名、心跳与重连状态测试
   test_bilibili_web_adapter.py  网页协议、WBI、Protobuf 盲盒、扫码与风控测试
   test_regressions.py           多口径排序、门槛升降与数据库迁移测试
+  test_update_checker.py        版本检查、跳过版本、关闭开关与接口鉴权测试
   test_hostile.py               内存库异常注入与千人性能自检脚本
   test_overlay_scroll.cjs       展示页自动滚动前端 JS 回归
   test_common_js.cjs            common.js 单调快照防倒灌前端回归
