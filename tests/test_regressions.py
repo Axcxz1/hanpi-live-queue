@@ -466,3 +466,17 @@ def test_vbs_preflight_blocks_missing_deps_and_allows_portable_runtime(tmp_path)
         creationflags=0x08000000,
     )
     assert res_ok.returncode == 0
+
+    # 3. 命中 WindowsApps 微软商店空壳 pythonw.exe 时直接拦截（不得触发 sh.Run 阻塞或拉起商店），且包含 brotli 探测
+    assert "import fastapi,uvicorn,httpx,websockets,segno,brotli" in launcher_text("启动憨批排队机.vbs")
+    store_dir = tmp_path / "WindowsApps"
+    store_dir.mkdir()
+    (store_dir / "pythonw.exe").write_bytes(b"")
+    store_env = {"SystemRoot": os.environ["SystemRoot"], "PATH": f"{store_dir};{cscript.parent}"}
+    res_store = subprocess.run(
+        [str(cscript), "//nologo", str(src_dir / "启动憨批排队机.vbs"), "--preflight"],
+        cwd=str(src_dir), env=store_env, capture_output=True, timeout=10,
+        creationflags=0x08000000,
+    )
+    out_store = res_store.stdout.decode("gbk", errors="replace") + res_store.stderr.decode("gbk", errors="replace")
+    assert res_store.returncode == 1 and "hanpi-live-queue-v*-win64.zip" in out_store
