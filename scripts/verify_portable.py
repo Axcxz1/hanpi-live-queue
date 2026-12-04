@@ -269,6 +269,7 @@ def verify_zip(zip_path: pathlib.Path, port: int = 0) -> None:
                     timeout=15, creationflags=0x08000000,
                 )
                 assert stop_res.returncode == 0, f"0-arg stop VBS failed:\n{stop_res.stdout}\n{stop_res.stderr}"
+                tail_log = ""
                 for _ in range(60):
                     still_up = False
                     try:
@@ -276,18 +277,21 @@ def verify_zip(zip_path: pathlib.Path, port: int = 0) -> None:
                             still_up = True
                     except Exception:
                         pass
-                    if not still_up and not pid_file.exists() and not pid_running(pid_1):
+                    tail_log = log_vbs.read_bytes()[log_offset:].decode("utf-8", errors="ignore") if log_vbs.is_file() else ""
+                    if (
+                        not still_up
+                        and not pid_file.exists()
+                        and not pid_running(pid_1)
+                        and "收到管理端关闭请求，即将优雅停止排队机" in tail_log
+                        and "憨批排队机已停止运行" in tail_log
+                    ):
                         break
                     time.sleep(0.25)
                 else:
-                    raise AssertionError("0-arg stop VBS did not gracefully stop server")
-
-                tail_log = log_vbs.read_bytes()[log_offset:].decode("utf-8", errors="ignore")
-                assert "收到管理端关闭请求，即将优雅停止排队机" in tail_log, (
-                    f"Expected graceful HTTP shutdown in log, got:\n{tail_log}"
-                )
-                assert "憨批排队机已停止运行" in tail_log
-                time.sleep(0.3)
+                    raise AssertionError(
+                        f"0-arg stop VBS did not complete graceful shutdown cleanly:\n{tail_log}"
+                    )
+                time.sleep(0.5)
                 vbs_ok = True
             finally:
                 if pid_file.is_file():
