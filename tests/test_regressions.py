@@ -402,3 +402,32 @@ def test_start_launcher_failure_hints_missing_runtime_or_venv(launcher_env):
     exec(launcher_code("启动憨批排队机.vbs"), {})
     msg_with_env = env.messagebox.call_args.args[1]
     assert msg_with_env == "排队机启动失败，请查看 live-queue.log"
+
+
+@pytest.mark.asyncio
+async def test_tick_strictly_monotonic_prevents_same_ms_cas_miss(tmp_path, monkeypatch):
+    monkeypatch.setattr(time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    core = QueueCore(tmp_path / "cas_tick.db", {"min_gift_price": 5})
+    await core.open()
+    try:
+        from adapters.base import Event
+        await core.handle_event(Event(
+            source="mock", event_id="ev1", kind="gift", uid="u1", nickname="n1",
+            paid=True, amount_milli=5000,
+        ))
+        first = (await core.snapshot())["main"][0]
+        await core.handle_event(Event(
+            source="mock", event_id="ev2", kind="gift", uid="u1", nickname="n1",
+            paid=True, amount_milli=10000,
+        ))
+        second = (await core.snapshot())["main"][0]
+        assert second["updated_at"] > first["updated_at"]
+        with pytest.raises(QueueError) as exc_info:
+            await core.action(ActionBody(
+                request_id="stale-same-ms-cas", action="set_payment",
+                uid="u1", cycle_id=first["cycle_id"], amount="5",
+                expected_updated_at=first["updated_at"],
+            ).model_dump())
+        assert exc_info.value.status == 409
+    finally:
+        await core.close()

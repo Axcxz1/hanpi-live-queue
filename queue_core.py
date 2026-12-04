@@ -329,7 +329,7 @@ class QueueCore:
 
     def _tick(self) -> tuple[int, int]:
         state = self._state()
-        now = max(time.time_ns() // 1_000_000, state["last_time_ms"])
+        now = max(time.time_ns() // 1_000_000, state["last_time_ms"] + 1)
         seq = state["operation_seq"] + 1
         self.db.execute(
             "UPDATE app_state SET last_time_ms=?, operation_seq=? WHERE id=1", (now, seq)
