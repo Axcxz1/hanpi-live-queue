@@ -251,6 +251,101 @@ def test_admin_html_contains_update_controls():
         "toggleUpdateEnabled",
         "clearIgnoredUpdate",
         "checkUpdatesNow",
+        "loadUpdateStatus(retriesLeft = 4)",
+        "updateReqSeq",
+        "updateUnmounted",
         "/api/admin/update",
     ):
         assert token in html
+
+
+@pytest.mark.asyncio
+async def test_update_manager_enforces_wall_clock_total_timeout():
+    async def stalled_fetcher():
+        await asyncio.sleep(1.0)
+        return {"tag_name": "v9.9.9"}
+
+    mgr = UpdateManager(current_version="v1.1.2", fetcher=stalled_fetcher, total_timeout_sec=0.05)
+    await mgr.check_once()
+    state = mgr.state_dict(enabled=True, ignored_version="")
+    assert state["status"] == "error" and "超时" in state["error"]
+    assert state["should_notify"] is False
+
+
+@pytest.mark.asyncio
+async def test_persist_config_preserves_explicit_update_check_enabled_and_omits_default(tmp_path, monkeypatch):
+    import json
+
+    cfg_path = tmp_path / "config.json"
+    db_path = tmp_path / "queue.db"
+    cfg_path.write_text(json.dumps({
+        "host": "127.0.0.1",
+        "port": 8000,
+        "adapter": "mock",
+        "database_path": str(db_path),
+        "admin_token": "persist-admin-token-1234",
+        "overlay_token": "persist-overlay-token-1234",
+        "update_check_enabled": False,
+    }), encoding="utf-8")
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    monkeypatch.delenv("LIVE_QUEUE_DISABLE_UPDATE_CHECK", raising=False)
+
+    from app import load_config
+    loaded = load_config()
+    assert loaded["update_check_enabled"] is False
+
+    calls = 0
+
+    async def should_not_run():
+        nonlocal calls
+        calls += 1
+        return {"tag_name": "v9.9.9"}
+
+    saved_bootstrap = getattr(app.state, "bootstrap_config", None)
+    saved_fetcher = getattr(app.state, "update_fetcher", None)
+    app.state.bootstrap_config = loaded
+    app.state.update_fetcher = should_not_run
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer persist-admin-token-1234"},
+            ) as client:
+                r = await client.post("/api/admin/setup", json={"adapter": "mock"})
+                assert r.status_code == 200
+            assert getattr(app.state, "update_task", None) is None
+
+        raw_after = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert raw_after["update_check_enabled"] is False
+        reloaded = load_config()
+        assert reloaded["update_check_enabled"] is False
+        app.state.bootstrap_config = reloaded
+        async with app.router.lifespan_context(app):
+            assert getattr(app.state, "update_task", None) is None
+        assert calls == 0
+
+        # 当配置文件未写 update_check_enabled 时，保存接入设置后也不应凭空写入该键
+        cfg_plain = tmp_path / "plain.json"
+        cfg_plain.write_text(json.dumps({
+            "adapter": "mock",
+            "database_path": str(tmp_path / "plain.db"),
+            "admin_token": "plain-admin-token-1234",
+            "overlay_token": "plain-overlay-token-1234",
+        }), encoding="utf-8")
+        monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_plain))
+        app.state.bootstrap_config = load_config()
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer plain-admin-token-1234"},
+            ) as client:
+                r = await client.post("/api/admin/setup", json={"adapter": "mock"})
+                assert r.status_code == 200
+        assert "update_check_enabled" not in json.loads(cfg_plain.read_text(encoding="utf-8"))
+    finally:
+        app.state.bootstrap_config = saved_bootstrap
+        app.state.update_fetcher = saved_fetcher

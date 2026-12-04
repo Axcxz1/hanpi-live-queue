@@ -4,6 +4,16 @@
 
 ---
 
+## v1.1.2（2026-12-04 · 启动器 0 参数热修与多项边界加固）
+
+### 修复与加固
+- **修复 `启动憨批排队机.vbs` 无参数双击「下标越界」**（[启动憨批排队机.vbs](启动憨批排队机.vbs)、[停止憨批排队机.vbs](停止憨批排队机.vbs)）：改写不短路的 `And` 条件为先判断 `WScript.Arguments.Count > 0` 再索引 `Arguments(0)`，并为自动化测试/E2E 统一提供无界面日志守卫（`LIVE_QUEUE_NO_BROWSER=1` / `LIVE_QUEUE_HEADLESS=1`）。
+- **发布 E2E 纳入真实 0 参数 VBS 启停与防重开校验**（[scripts/verify_portable.py](scripts/verify_portable.py)、[tests/test_regressions.py](tests/test_regressions.py)）：在便携包验收中新增真实 0 参数 `启动憨批排队机.vbs` 拉起（含二次双击复用同 PID / 同 `instance_id`）及 `停止憨批排队机.vbs` 优雅关停日志校验。
+- **更新检查墙钟总超时与前端有限次重试**（[update_checker.py](update_checker.py)、[static/admin.html](static/admin.html)）：后端整次拉取加入 `4.5s` `asyncio.wait_for` 总时限，前端在 `checking` 状态每 `1.5s` 最多续查 4 次并过滤组件卸载/关停/过期并发响应。
+- **保存接入配置不丢弃 `update_check_enabled` 与 Docker 说明修正**（[app.py](app.py)、[README.md](README.md)）：`load_config()` 与 `_persist_config()` 显式保留手动配置中的 `update_check_enabled`，缺省时不凭空写入该键；Docker 文档明确要求首次启动前先写好 `"host": "0.0.0.0"` 与固定令牌。
+
+---
+
 ## v1.1.1（2026-12-04 · 启动器预检补全）
 
 ### 修复与加固

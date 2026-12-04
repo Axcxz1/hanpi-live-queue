@@ -147,13 +147,13 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```bash
 docker build -t hanpi-live-queue .
 mkdir -p data
-# 如从宿主浏览器/OBS 访问，先在 data/config.json 填入 "host": "0.0.0.0" 与固定令牌，或首次启动后通过局域网配置
+# 容器内默认监听 127.0.0.1（仅限回环），首次启动前必须在 data/config.json 预先填入 "host": "0.0.0.0" 与固定强令牌，否则宿主机和局域网均无法访问
 docker run -d --name live-queue -p 8000:8000 -v "$(pwd)/data:/data" hanpi-live-queue
 ```
 
 ### 运行全量测试与抗摧残自检
 
-仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检（当前基线包含 `344` 项 Pytest 用例〔含参数化展开〕、`12` 项内存库高并发与异常注入自检以及前端滚动/快照时序回归；[CI](.github/workflows/ci.yml) 在 Python `3.10 / 3.11 / 3.12` 下持续验证）：
+仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检（当前基线包含 `347` 项 Pytest 用例〔含参数化展开〕、`12` 项内存库高并发与异常注入自检以及前端滚动/快照时序回归；[CI](.github/workflows/ci.yml) 在 Python `3.10 / 3.11 / 3.12` 下持续验证）：
 
 ```bash
 python -m pip install -r requirements-dev.txt

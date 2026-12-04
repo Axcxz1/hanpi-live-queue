@@ -480,3 +480,37 @@ def test_vbs_preflight_blocks_missing_deps_and_allows_portable_runtime(tmp_path)
     )
     out_store = res_store.stdout.decode("gbk", errors="replace") + res_store.stderr.decode("gbk", errors="replace")
     assert res_store.returncode == 1 and "hanpi-live-queue-v*-win64.zip" in out_store
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 原生 cscript.exe 验证 0 参数双击启动路径")
+def test_vbs_zero_args_runs_without_subscript_out_of_range(tmp_path):
+    import ast
+    import os
+
+    text = launcher_text("启动憨批排队机.vbs")
+    run_line = "sh.Run cmd, 0, False"
+    assert text.count(run_line) == 1
+    captured_vbs = text.replace(run_line, '\n'.join([
+        'Set outFile = fso.CreateTextFile(dir & "\\captured-cmd.txt", True, True)',
+        'outFile.Write cmd',
+        'outFile.Close',
+    ]))
+    workdir = tmp_path / "zero_arg_dir"
+    (workdir / "runtime").mkdir(parents=True)
+    (workdir / "runtime" / "pythonw.exe").write_bytes(b"")
+    vbs_path = workdir / "启动憨批排队机.vbs"
+    vbs_path.write_bytes(captured_vbs.encode("utf-16"))
+
+    cscript = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
+    res = subprocess.run(
+        [str(cscript), "//nologo", str(vbs_path)],
+        cwd=str(workdir),
+        env={"SystemRoot": os.environ["SystemRoot"], "PATH": str(cscript.parent)},
+        capture_output=True,
+        timeout=10,
+        creationflags=0x08000000,
+    )
+    assert res.returncode == 0, res.stdout.decode("gbk", errors="replace") + res.stderr.decode("gbk", errors="replace")
+    cmd = (workdir / "captured-cmd.txt").read_text(encoding="utf-16")
+    assert "exec(" in cmd
+    ast.parse(cmd.split(" -c ", 1)[1].strip('"'))

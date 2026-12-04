@@ -106,9 +106,11 @@ class UpdateManager:
         self,
         current_version: str = APP_VERSION,
         fetcher: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        total_timeout_sec: float = 4.5,
     ) -> None:
         self.current_version = normalize_tag(current_version) or APP_VERSION
         self.fetcher = fetcher or fetch_latest_release
+        self.total_timeout_sec = float(total_timeout_sec)
         self._lock = asyncio.Lock()
         self.status = "idle"
         self.latest_version = ""
@@ -149,7 +151,7 @@ class UpdateManager:
             self.status = "checking"
             self.error = ""
             try:
-                payload = await self.fetcher()
+                payload = await asyncio.wait_for(self.fetcher(), timeout=self.total_timeout_sec)
                 if not isinstance(payload, dict):
                     raise ValueError("更新响应无效")
                 self.checked_at = int(time.time() * 1000)
@@ -172,6 +174,10 @@ class UpdateManager:
             except asyncio.CancelledError:
                 self.status = "idle"
                 raise
+            except (asyncio.TimeoutError, TimeoutError):
+                self.checked_at = int(time.time() * 1000)
+                self.error = "检查更新超时，请稍后再试"
+                self.status = "error"
             except Exception as exc:
                 self.checked_at = int(time.time() * 1000)
                 self.error = str(exc).strip() or type(exc).__name__

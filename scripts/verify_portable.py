@@ -180,12 +180,125 @@ def verify_zip(zip_path: pathlib.Path, port: int = 0) -> None:
                 assert sd_resp2.status == 200
             rc2 = proc2.wait(timeout=15)
             assert rc2 == 0, f"proc2 rc={rc2}"
-            print(f"PORTABLE_E2E_PASS: setup_persisted=True, overlay_auth_after_restart=200, danmaku_enqueued=True, clean_exit_rc={rc2}")
         finally:
             if proc2.poll() is None:
                 proc2.terminate()
                 proc2.wait(timeout=5)
             lf2.close()
+
+        # Phase 3: zero-arg native VBS start (x2 idempotency) & graceful stop verification
+        vbs_ok = "skipped(non-win)"
+        if os.name == "nt":
+            def pid_running(pid_val: int) -> bool:
+                chk = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {pid_val}", "/NH", "/FO", "CSV"],
+                    capture_output=True, timeout=5, creationflags=0x08000000,
+                )
+                return f'"{pid_val}"'.encode("ascii") in chk.stdout
+
+            # Confirm no old server is still listening before running VBS
+            pre_open = False
+            try:
+                with opener.open(f"http://127.0.0.1:{target_port}/health", timeout=0.5):
+                    pre_open = True
+            except Exception:
+                pass
+            assert not pre_open, f"Port {target_port} is still bound before VBS test"
+
+            cscript = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cscript.exe"
+            vbs_env = {
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "PATH": str(cscript.parent),
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONUTF8": "1",
+                "LIVE_QUEUE_DISABLE_UPDATE_CHECK": "1",
+                "LIVE_QUEUE_NO_BROWSER": "1",
+                "LIVE_QUEUE_HEADLESS": "1",
+            }
+            cfg_data = json.loads((app_dir / "config.json").read_text(encoding="utf-8"))
+            cfg_data["port"] = target_port
+            (app_dir / "config.json").write_text(
+                json.dumps(cfg_data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            pid_file = app_dir / "live-queue.pid"
+            pid_file.unlink(missing_ok=True)
+            log_vbs = app_dir / "live-queue.log"
+            try:
+                start_res = subprocess.run(
+                    [str(cscript), "//nologo", str(app_dir / "启动憨批排队机.vbs")],
+                    cwd=str(app_dir), env=vbs_env, capture_output=True, text=True,
+                    timeout=15, creationflags=0x08000000,
+                )
+                assert start_res.returncode == 0, f"0-arg start VBS failed:\n{start_res.stdout}\n{start_res.stderr}"
+                for _ in range(60):
+                    try:
+                        with opener.open(f"http://127.0.0.1:{target_port}/health", timeout=1) as hr:
+                            if hr.status == 200:
+                                break
+                    except Exception:
+                        time.sleep(0.25)
+                else:
+                    vbs_log_txt = log_vbs.read_text("utf-8", errors="ignore") if log_vbs.is_file() else ""
+                    raise AssertionError(f"0-arg VBS did not start server:\n{vbs_log_txt}")
+
+                assert pid_file.is_file(), "live-queue.pid missing after VBS launch"
+                pid_1 = int(pid_file.read_text("utf-8").strip())
+                assert pid_running(pid_1), f"Launched PID {pid_1} is not running"
+                _, snap_vbs_1 = api_json(
+                    opener, f"http://127.0.0.1:{target_port}/api/snapshot", admin_headers
+                )
+                inst_1 = snap_vbs_1["instance_id"]
+
+                # Second 0-arg double-click must reuse the exact same PID & instance_id (no duplicate spawn)
+                start_res_2 = subprocess.run(
+                    [str(cscript), "//nologo", str(app_dir / "启动憨批排队机.vbs")],
+                    cwd=str(app_dir), env=vbs_env, capture_output=True, text=True,
+                    timeout=15, creationflags=0x08000000,
+                )
+                assert start_res_2.returncode == 0, f"2nd 0-arg VBS failed:\n{start_res_2.stdout}\n{start_res_2.stderr}"
+                assert int(pid_file.read_text("utf-8").strip()) == pid_1
+                _, snap_vbs_2 = api_json(
+                    opener, f"http://127.0.0.1:{target_port}/api/snapshot", admin_headers
+                )
+                assert snap_vbs_2["instance_id"] == inst_1
+
+                log_offset = log_vbs.stat().st_size if log_vbs.is_file() else 0
+                stop_res = subprocess.run(
+                    [str(cscript), "//nologo", str(app_dir / "停止憨批排队机.vbs")],
+                    cwd=str(app_dir), env=vbs_env, capture_output=True, text=True,
+                    timeout=15, creationflags=0x08000000,
+                )
+                assert stop_res.returncode == 0, f"0-arg stop VBS failed:\n{stop_res.stdout}\n{stop_res.stderr}"
+                for _ in range(60):
+                    still_up = False
+                    try:
+                        with opener.open(f"http://127.0.0.1:{target_port}/health", timeout=0.5):
+                            still_up = True
+                    except Exception:
+                        pass
+                    if not still_up and not pid_file.exists() and not pid_running(pid_1):
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise AssertionError("0-arg stop VBS did not gracefully stop server")
+
+                tail_log = log_vbs.read_bytes()[log_offset:].decode("utf-8", errors="ignore")
+                assert "收到管理端关闭请求，即将优雅停止排队机" in tail_log, (
+                    f"Expected graceful HTTP shutdown in log, got:\n{tail_log}"
+                )
+                assert "憨批排队机已停止运行" in tail_log
+                time.sleep(0.3)
+                vbs_ok = True
+            finally:
+                if pid_file.is_file():
+                    pid_txt = pid_file.read_text("utf-8", errors="ignore").strip()
+                    if pid_txt.isdigit():
+                        subprocess.run(["taskkill", "/PID", pid_txt, "/T", "/F"], capture_output=True, timeout=5)
+                        time.sleep(0.3)
+        print(
+            f"PORTABLE_E2E_PASS: setup_persisted=True, overlay_auth_after_restart=200, "
+            f"danmaku_enqueued=True, vbs_zero_arg={vbs_ok}, clean_exit_rc={rc2}"
+        )
 
 
 def main() -> None:

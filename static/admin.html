@@ -903,8 +903,10 @@
         const nowMs = ref(Date.now());
         let clockTimer = null;
         let updateRetryTimer = null;
+        let updateReqSeq = 0;
+        let updateUnmounted = false;
         const updateInfo = reactive({
-          current_version: 'v1.1.1',
+          current_version: 'v1.1.2',
           enabled: true,
           ignored_version: '',
           status: 'idle',
@@ -1137,14 +1139,17 @@
             error: data.error || '',
           });
         }
-        async function loadUpdateStatus(allowRetry = false) {
+        async function loadUpdateStatus(retriesLeft = 4) {
+          if (updateUnmounted || shutDown.value) return;
+          const seq = ++updateReqSeq;
           try {
             const data = await LiveQueue.request('/api/admin/update');
+            if (updateUnmounted || shutDown.value || seq !== updateReqSeq) return;
             applyUpdateData(data);
-            if (allowRetry && data.enabled && data.status === 'checking' && !updateRetryTimer) {
+            if (retriesLeft > 0 && data.enabled && data.status === 'checking' && !updateRetryTimer) {
               updateRetryTimer = setTimeout(() => {
                 updateRetryTimer = null;
-                loadUpdateStatus(false);
+                loadUpdateStatus(retriesLeft - 1);
               }, 1500);
             }
           } catch (_) {
@@ -1152,11 +1157,14 @@
           }
         }
         async function checkUpdatesNow() {
-          if (updateChecking.value) return;
+          if (updateChecking.value || updateUnmounted || shutDown.value) return;
           updateChecking.value = true;
           updateFeedback.value = '';
+          if (updateRetryTimer) { clearTimeout(updateRetryTimer); updateRetryTimer = null; }
+          const seq = ++updateReqSeq;
           try {
             const data = await LiveQueue.request('/api/admin/update/check', { method: 'POST', body: {} });
+            if (updateUnmounted || shutDown.value || seq !== updateReqSeq) return;
             applyUpdateData(data);
             if (data.status === 'error') {
               updateFeedback.value = data.error || '暂时无法连接 GitHub，请稍后再试。';
@@ -1167,24 +1175,27 @@
               updateFeedback.value = `当前已是最新版本（${data.current_version}）。`;
             }
           } catch (failure) {
-            updateFeedback.value = failure.message;
+            if (!updateUnmounted && seq === updateReqSeq) updateFeedback.value = failure.message;
           } finally {
             updateChecking.value = false;
           }
         }
         async function saveUpdatePreferences(payload, tip = '') {
-          if (updateSaving.value) return;
+          if (updateSaving.value || updateUnmounted || shutDown.value) return;
           updateSaving.value = true;
           error.value = '';
+          if (updateRetryTimer) { clearTimeout(updateRetryTimer); updateRetryTimer = null; }
+          const seq = ++updateReqSeq;
           try {
             const data = await LiveQueue.request('/api/admin/update/preferences', { method: 'POST', body: payload });
+            if (updateUnmounted || shutDown.value || seq !== updateReqSeq) return;
             applyUpdateData(data);
             if (tip) {
               notice.value = tip;
               updateFeedback.value = tip;
             }
           } catch (failure) {
-            error.value = failure.message;
+            if (!updateUnmounted && seq === updateReqSeq) error.value = failure.message;
           } finally {
             updateSaving.value = false;
           }
@@ -1224,11 +1235,13 @@
           clockTimer = setInterval(() => { nowMs.value = Date.now(); }, 15000);
           window.addEventListener('beforeunload', onBeforeUnload);
           loadSetup(true);
-          loadUpdateStatus(true);
+          loadUpdateStatus(4);
         });
         onUnmounted(() => {
+          updateUnmounted = true;
+          updateReqSeq++;
           clearInterval(clockTimer);
-          if (updateRetryTimer) clearTimeout(updateRetryTimer);
+          if (updateRetryTimer) { clearTimeout(updateRetryTimer); updateRetryTimer = null; }
           stopQrPoll();
           window.removeEventListener('beforeunload', onBeforeUnload);
         });

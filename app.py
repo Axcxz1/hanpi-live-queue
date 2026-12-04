@@ -233,6 +233,8 @@ def _persist_config(config: dict) -> None:
             "buvid3": str(web.get("buvid3", "") or ""),
         },
     }
+    if "update_check_enabled" in config:
+        data["update_check_enabled"] = bool(config["update_check_enabled"])
     if str(web.get("uid", "") or "").isdigit() and int(web["uid"]) > 0:
         data["bilibili_web"]["uid"] = int(web["uid"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -317,6 +319,8 @@ def load_config() -> dict:
     idle_sec = config["idle_shutdown_seconds"]
     if type(idle_sec) is not int or idle_sec < 0:
         raise ValueError("idle_shutdown_seconds 必须为非负整数")
+    if "update_check_enabled" in config and type(config["update_check_enabled"]) is not bool:
+        raise ValueError("update_check_enabled 必须为布尔值")
     if config["adapter"] not in ("mock", "bilibili", "bilibili_web"):
         raise ValueError("adapter 只能为 mock、bilibili 或 bilibili_web")
     generated_admin = False
