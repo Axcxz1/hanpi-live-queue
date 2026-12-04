@@ -4,6 +4,15 @@
 
 ---
 
+## v1.1.1（2026-12-04 · 启动器预检补全）
+
+### 修复与加固
+- **VBS 启动器完整依赖探测与微软商店空壳拦截**（[启动憨批排队机.vbs](启动憨批排队机.vbs)、[tests/test_regressions.py](tests/test_regressions.py)）：
+  - 在纯 VBS 源码无环境预检 `CanRunSourceDeps` 中补齐 `brotli` 探测（`import fastapi,uvicorn,httpx,websockets,segno,brotli`），防止缺少解压依赖延后到连上 B 站时才报错。
+  - 新增 `ResolvePythonwPath` 遍历 `%PATH%` 解析实际命中的 `pythonw.exe` 路径，显式拦截 `WindowsApps` 微软商店空壳占位符，避免同步调用时弹出商店界面或阻塞卡死，并补充原生 `cscript.exe` 对比回归测试。
+
+---
+
 ## v1.1.0（2026-12-04 · 重大体验、自动化与更新检查加固）
 
 ### 新增功能
