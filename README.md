@@ -1,227 +1,199 @@
-# 憨批排队机 / Live Queue（作者：B站UP 一个憨批_）
+# 憨批排队机 / Live Queue
 
-面向互动直播间的开源排队机。Python 3.10+、FastAPI、WebSocket、SQLite，前端使用原生 HTML 与内置 Vue 3，完全离线可用，无需 Node.js、外网 CDN 或构建步骤。
+[![CI](https://github.com/Axcxz1/hanpi-live-queue/actions/workflows/ci.yml/badge.svg)](https://github.com/Axcxz1/hanpi-live-queue/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](requirements.txt)
 
-> **Windows 绿色免安装便携版直接下载（推荐新手）**：前往 [GitHub Releases 最新版本](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载 `hanpi-live-queue-v1.0.0-win64.zip`（内置 Python 环境，解压后双击 `启动憨批排队机.vbs` 即可使用）。
+**面向互动直播间的开源排队机。解压即用、零配置可离线体验，打游戏免切屏房管弹幕控队，先开直播姬再开排队机也不白屏。**
 
-> [!CAUTION]
-> **高危防泄密提醒（提 Issue / 求助前必看）**：
-> - **切勿粘贴或上传 `config.json`**，也**不要截屏/粘贴管理页与 OBS 完整链接里的 `token=` 参数**！
-> - `config.json` 中保存了管理控制令牌与你扫码登录的 `SESSDATA`（**泄露 `SESSDATA` 等于他人可能盗用你的 B 站账号**）。
-> - 若不慎已将敏感内容贴入公开 Issue/评论区，请**立即修改 B 站密码并在账号安全中心下线所有登录设备**，同时重新生成随机 `admin_token` / `overlay_token`；GitHub 编辑记录可能存在历史缓存，**我们无法替你清除已公开粘贴过的历史凭据**。
-> - 如需排查报错，请用 **UTF-8 编码**打开或附上脱敏后的 `live-queue.log` 即可。
+> 作者：**B站UP 一个憨批_** ｜ 欢迎通过 [GitHub Issues](https://github.com/Axcxz1/hanpi-live-queue/issues) 或 B 站动态/评论区反馈需求、咨询与合作交流
+> 工程验证基线：内置 `335` 项 Pytest 并发/回归测试 + `12` 项内存库高并发与异常注入自检 + 前端滚动/快照时序回归测试
 
-## 快速启动
+---
 
-在项目目录执行：
+## 效果预览
+
+![新版主播控制台界面](docs/images/admin-console.png)
+
+| 星梦冰蓝（默认） | 暗夜赛博（窄框推荐） | 雪白毛玻璃 | 暖金电竞 |
+| :---: | :---: | :---: | :---: |
+| ![星梦冰蓝](docs/images/overlay-starlight.png) | ![暗夜赛博](docs/images/overlay-cyber.png) | ![雪白毛玻璃](docs/images/overlay-glass.png) | ![暖金电竞](docs/images/overlay-gold.png) |
+
+---
+
+## 快速开始（Windows 便携版免装环境 · 源码版三步启动）
+
+### 方式一：Windows 绿色免安装便携版（推荐新手，**请直接跳过下方 venv 与 pip 步骤**）
+
+1. 前往 [**GitHub Releases 最新版本**](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载最新的 Windows 便携压缩包（文件名形如 `hanpi-live-queue-v*-win64.zip`，内置独立 Python 运行环境，以页面实际版本文件与 `.sha256` 校验文件为准）。
+2. 解压到非系统盘目录（如 `D:\live-queue\`，勿放在 `Program Files` 或网盘同步盘内）。
+3. 双击 **`启动憨批排队机.vbs`**（无黑框，自动以独立应用窗口打开控制台）。
+4. 首次启动会自动弹出 **「接入向导」**：可选 **B 站官方开放平台**、**B 站账号扫码直连** 或 **离线体验模式**——无需提前编辑 JSON 或重启，点保存即自动落盘配置并热切换连接，离线模式下也可先用底部模拟器调试好 OBS 皮肤再开播。
+
+> 下播时可双击 **`停止憨批排队机.vbs`** 或点击控制台顶部 **「关闭排队机」** 优雅停机；用户向傻瓜指南详见同目录 [使用说明.txt](使用说明.txt)。
+
+### 方式二：源码运行（Windows / macOS / Linux，需 Python 3.10+）
+
+> **使用上面绿色便携包的用户请跳过本节！** 本项目不依赖 Node.js、外网 CDN 或前端构建步骤。
 
 ```bash
 python -m venv .venv
-```
-
-Windows PowerShell：
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-macOS / Linux：
-
-```bash
-source .venv/bin/activate
-```
-
-安装依赖并启动：
-
-```bash
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# macOS / Linux:      source .venv/bin/activate
 python -m pip install -r requirements.txt
 python app.py
 ```
 
-默认监听 `127.0.0.1:8000`。**首次在未配置 `config.json` 的电脑上启动时**，打开管理控制台会自动弹出「首次接入向导」，可直接选择 **B 站官方开放平台**、**B 站账号扫码直连** 或 **离线体验模式**；点击「保存并立即生效」后会自动生成并持久化固定令牌到 `config.json` 并热切换直播间连接，无需手动编辑 JSON 或重启程序。已有配置也可随时点击控制台顶部「接入设置」切换模式或重新扫码。使用 Python 自带的启动命令即可，不需要单独运行前端。
+默认监听 `127.0.0.1:8000`；打开终端提示的管理地址即可进入控制台与向导。如需跨设备或 Docker 容器长期托管，见下方 [固定配置](#固定配置与令牌说明) 与 [Docker 运行](#docker-部署)。
 
-> **安全提醒**：`config.json` 会保存你的管理令牌与所选接入模式的本地凭据（包括开放平台密钥或扫码直连的 `SESSDATA`），**请勿将 `config.json` 打包或发给他人**。Windows 绿色免安装便携包仅包含运行所需的源码与内置 Python 环境（不含 `tests/` 测试套件）；如需运行下方自动化测试，请使用完整源码仓库。
+---
 
-Windows 可直接双击 `启动憨批排队机.vbs`（无黑框，优先以 Edge / Chrome 独立桌面窗口打开控制台，与日常浏览器隔离且带防误关提示），下播后双击 `停止憨批排队机.vbs`（固定与临时令牌模式均优先优雅停机，并自动绕过系统代理）或在控制台顶部点击“关闭排队机”优雅停机。
+## 数据流与核心架构
 
-页面已内置本地 Vue 3 脚本，不依赖外部 CDN，OBS 与直播姬可在离线或无代理环境下直接加载。
+```mermaid
+flowchart LR
+    Src["B站开放平台 / 网页直连 / 本地模拟"] --> Norm["adapters/ 协议归一化"]
+    Norm --> Core["QueueCore (asyncio.Lock + SQLite WAL)"]
+    AdminAct["控制台操作 / 授权房管弹幕"] --> Core
+    Core --> Seq["单调快照 (revision, live_seq)"]
+    Seq --> WS["WebSocket / HTTP 快照推送"]
+    WS --> Panel["主播控制台 admin.html"]
+    WS --> Overlay["OBS 展示页 overlay.html / 防白屏 overlay-boot.html"]
+```
 
-## 固定配置
+- **解耦适配器层**（[adapters/base.py](adapters/base.py)、[adapters/bilibili.py](adapters/bilibili.py)、[adapters/bilibili_web.py](adapters/bilibili_web.py)、[adapters/mock.py](adapters/mock.py)）：统一屏蔽官方开放平台 `LIVE_OPEN_PLATFORM_*` 与网页端 `DANMU_MSG / SEND_GIFT / SEND_GIFT_V2(Protobuf) / GUARD_BUY / SUPER_CHAT_MESSAGE` 差异；HTTP 与 WebSocket 长连接统一禁用系统/加速器代理（`ws_connect_kwargs()` 在 `websockets 12–15` 下自动传入 `proxy=None`）。
+- **单进程事务核心**（[queue_core.py](queue_core.py)、[schema.sql](schema.sql)）：`asyncio.Lock` + SQLite `WAL` + `synchronous=FULL` 短同步事务，网络 IO 严格在锁外；事件去重、`undo_action` 与规则更新全量同事务提交，并带进程文件锁防双开。
+- **双状态指示与时序防倒灌**：控制台顶栏独立显示 **「控制台本地连接」** 与 **「B 站接入状态灯」**（收到 `op=8 && code=0` 鉴权回包才亮绿灯，热切换带 `adapter_generation` 隔离）；前端 [static/common.js](static/common.js) 按 `(revision, live_seq)` 单调覆盖，防止迟到的 HTTP 轮询冲掉更晚的 WS 状态。
 
-复制 `config.example.json` 为 `config.json`：
+---
+
+## OBS / B 站直播姬配置指南
+
+| 配置项 / 功能 | 说明与建议值 |
+| --- | --- |
+| **防白屏链接（推荐）** | 控制台点击 **「复制防白屏本地链接（先开直播姬用）」**，生成 `file:///.../overlay-boot.html?...`；即使先开直播姬/OBS 再开排队机，也能在后台自动探测并在启动后秒速加载 |
+| **常规网页链接** | 点击 **「复制常规网页链接」**（`http://127.0.0.1:8000/overlay?...`），适用于跨电脑局域网 OBS 或反代场景；**首次配置需先保存写入 `config.json` 持久化令牌后方可复制，防重启后 401** |
+| **源尺寸与透明** | 建议宽 `720`、高 `1080`、帧率 `30`；展示页自带透明背景，**无需绿幕抠像**，请取消勾选 OBS「不可见时关闭源」 |
+| **4 套主题皮肤** | **星梦冰蓝** / **雪白毛玻璃** / **暗夜赛博** / **暖金电竞**，可在后台「OBS 展示布局与皮肤」实时热切换 |
+| **3 套边框预设** | 一键应用 **紧凑窄框** / **标准竖栏** / **宽屏大字**，并联动同步整体与顶部公告字号 |
+| **黄金比例缩放与微调** | 拖动主滑块按比例联动全界面字号；展开高级区可单独微调 ID、身份徽章、统计栏与公告字号（`12–60 px`）、不透明度（`30%–100%`） |
+| **滚动与防截断** | 服务位固定置顶，主等待区与保留区分别限高往返滚动（首尾停留 1.5s、边缘渐隐、速度 0–200 px/s，设为 `0` 仅展示可见条数），自适应行高防备注截断 |
+| **实时预览** | 点击控制台顶部 **「OBS 实时预览」** 可直接在页内切换 `380px / 540px / 720px` 宽度预览（即使尚未落盘固定令牌，本机实时预览也可直接试用） |
+
+---
+
+## 主要规则、弹幕控队与更新日志
+
+完整 18+ 条业务规则与操作细节已整理至 [**docs/rules.md**](docs/rules.md)，重点能力包括：
+
+- **观众自助与分级**：`排队` / `排队 游戏ID` / `取消排队` / `退队`；支持大航海优先或礼物插队优先、粉丝团/灯牌等级门槛、SC 累计、盲盒原价/开出价双口径、手动大航海有效期（舰长 30 天 / 提督 180 天 / 总督永久）及禁止普通观众保留开关。
+- **房管与白名单弹幕控队**：开启后房管、主播本人及白名单 UID 可直接发弹幕执行 `下一位`、`过号`、`恢复`、`置顶`、`踢出`、`暂停排队`、`恢复排队`；**授权弹幕改变队列后同样支持「一键撤销」回退**，失败场景（空服务位/重名/不存在/规则禁止）实时向后台推送红色错误提示且不破坏已有撤销记录。
+- **版本更新记录**：所有从 `v1.0.0` 起的新功能与修复详见 [**CHANGELOG.md**](CHANGELOG.md)。
+
+---
+
+## 固定配置与令牌说明
+
+如不使用首次接入向导，或需要在 headless / Docker 环境固定配置，可复制模板后编辑：
 
 ```bash
 python -c "import shutil; shutil.copyfile('config.example.json', 'config.json')"
-```
-
-编辑 `admin_token` 和 `overlay_token`，分别填入不同的、至少 16 字符的随机字符串。可用以下命令生成一个，执行两次得到两个令牌：
-
-```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-`CHANGE_ME` / `CHANGE_ME_TOO` 只是占位符，保留占位符会继续使用临时令牌。配置在启动时读取，修改后重启；顶部滚动说明在管理页实时保存，无需重启。
+- **关于临时令牌与固定令牌**：`config.example.json` 里的 `CHANGE_ME` / `CHANGE_ME_TOO` 只是占位符；**保留占位符或缺少配置时，每次启动都会重新随机生成临时令牌，重启后旧 OBS 链接会失效（401）——正式开播必须通过“接入向导”点保存或手写随机字符串进 `config.json` 固定下来。** 管理台已阻止在 `overlay_token` 未落盘持久化时复制 OBS 链接。
 
-| 配置 | 默认值 | 说明 |
+| 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `host` / `port` | `127.0.0.1` / `8000` | 监听地址与端口 |
-| `database_path` | `queue.db` | 相对路径以配置文件目录为准 |
-| `adapter` | `mock` | `mock`（离线模拟）、`bilibili`（官方开放平台，推荐）或 `bilibili_web`（免审网页直连备选） |
-| `min_gift_price` | `5.0` | 礼物插队门槛，单位元，最多三位小数 |
-| `max_note_length` | `15` | 备注最大 Unicode 字符数 |
-| `show_hold_queue_on_overlay` | `true` | 是否公开显示过号保留区 |
-| `overlay_main_limit` | `12` | 旧库首次升级时的默认可见人数（最多 50）；以后在后台实时设置 |
-| `idle_shutdown_seconds` | `0` | 所有控制台与 OBS 页面均断开后的自动优雅停机等待秒数；默认 `0`（不自动停机） |
-| `admin_token` | 占位符 | 管理凭据 |
-| `overlay_token` | 占位符 | 独立只读展示凭据 |
-| `public_base_url` | 空 | OBS 完整链接的根地址；空值使用当前访问地址 |
+| `host` / `port` | `127.0.0.1` / `8000` | 监听地址与端口（容器或局域网访问请设为 `0.0.0.0` 并务必固定强令牌） |
+| `database_path` | `queue.db` | SQLite 路径，相对路径以配置文件所在目录为准 |
+| `adapter` | `mock` | `mock`（离线模拟）、`bilibili`（官方开放平台，推荐）或 `bilibili_web`（免审扫码直连备选） |
+| `min_gift_price` / `max_note_length` | `5.0` / `15` | 礼物门槛（元，最多 3 位小数）/ 备注最大长度 |
+| `show_hold_queue_on_overlay` / `overlay_main_limit` | `true` / `12` | 旧库首启默认展示开关与可见人数（以后在后台实时调节并存库） |
+| `idle_shutdown_seconds` | `0` | 空闲自动停机秒数；OBS 默认“不可见关闭源”，保持 `0` 可防直播中切场景误退出 |
+| `admin_token` / `overlay_token` | 占位符 | 管理读写令牌 / 展示只读令牌（固定值至少 16 字符） |
+| `public_base_url` | 空 | 反向代理或局域网访问根地址（如 `https://queue.example.com`，不支持路径前缀） |
 
-> **为什么不建议开启 `idle_shutdown_seconds`**：OBS 浏览器源默认勾选“不可见时关闭源”。直播中切到不含排队机的场景超过设定秒数时，OBS 会销毁网页源并断开 WebSocket；若此时管理页也已关闭，服务就会被误判为空闲而自动退出，切回场景时出现黑屏。如确需开启，建议在 OBS 取消勾选“不可见时关闭源”，并将该值设为 `≥ 600` 秒。
+---
 
-可通过环境变量 `LIVE_QUEUE_CONFIG` 指定其他配置文件路径。`public_base_url` 支持 HTTP(S) 根地址，不支持路径前缀，例如 `https://queue.example.com`。
+## 安全提醒与责任边界
 
-## OBS / B 站直播姬
+> [!CAUTION]
+> **高危防泄密提醒（提 Issue / 求助前必看）**：
+> - **切勿在公开仓库、Issue 或评论区粘贴或上传 `config.json`**，也**不要截屏/粘贴管理台或 OBS 完整 URL 中的 `token=` 参数**！
+> - `config.json` 保存了控制令牌及扫码模式下的 `SESSDATA`（**泄露 `SESSDATA` 等于他人可能盗用你的 B 站账号**）。
+> - 如不慎将凭据贴出，请**立即修改 B 站密码并在账号安全中心下线所有登录设备**，并重随 `admin_token` / `overlay_token`；GitHub 历史记录可能存在缓存，**作者无法替你清除已公开的凭据**。
+> - 排查报错请用 UTF-8 打开并脱敏粘贴 `live-queue.log`。安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-1. 打开管理页，点击顶部“一键复制 OBS 展示页完整链接”。链接自动携带只读 `overlay_token`。
-2. OBS 添加“浏览器”源；直播姬添加“网页”源，将完整链接粘贴到 URL。
-3. 建议宽度 `720`、高度 `1080`、帧率 `30`。展示页背景透明，不需要绿幕抠像。
-4. 在管理页折叠展开“OBS 展示布局与皮肤”，可切换展示皮肤（星梦冰蓝 / 极简毛玻璃 / 暗夜赛博 / 暖金电竞）、一键应用 **3 套边框预设（紧凑窄框 / 标准竖栏 / 宽屏大字）**、拖动 **「整体字号」** 按黄金比例联动全部区域字号（或展开「高级单独微调」独立调节 ID / 身份标签 / 统计栏字号与紧凑度），并支持调整背景不透明度（30%–100%）、主等待区与保留区可见人数（1–50）及滚动速度（0–200 px/秒）；点击顶部“OBS 实时预览”还可切换窄框 380px / 标准 540px / 宽屏 720px 直接预览透明效果；顶部滚动说明支持独立调节字号（12–60 px，加粗外描边）；过号保留区标题支持一键改名并实时同步到 OBS，且可在排队规则中自由开关是否允许普通粉丝移入保留区。正在服务位固定显示、另计一人；等待区和保留区各自独立限制可见高度，超出后上下往返滚动并带柔和边缘渐隐，首尾停留 1.5 秒，不再截断名单。速度为 0 时停在顶部，只显示可见人数以内的用户，OBS 中其余不可见。人数不足时按实际人数收缩。
-5. 升级后，在直播姬/OBS 中刷新网页源；若仍显示旧页面，请从管理页重新复制带版本号的完整链接并替换原链接。名单滚动使用 CSS 动画，兼容嵌入式网页源；普通浏览器中滚动正常但直播姬静止时，先确认网页源处于可见状态、刷新并重新加载链接。
-6. 在 OBS 中设置浏览器源宽高以匹配预留边框（建议从宽 720 开始）；必要时降低字号或可见人数。上述展示设置保存在当前 SQLite 数据库，重启自动恢复，旧库自动升级。
-7. 在管理页保存“顶部滚动说明”后，OBS 顶部实时更新。清空说明后整行隐藏；保留区无人时也完全隐藏。
+- **协议与数据边界声明**：没有真实平台凭据时，仅验证本地解析逻辑，不得宣称真实房间已联通；缺失可靠金额、`open_id` 或 `msg_id` 时不猜测价格或伪造事件 ID；本工具不处理平台退款或对账，也无法补回平台未下发的消息；网页直连 (`bilibili_web`) 依赖 B 站私有协议，长期正式开播强烈建议前往 [B 站直播开放平台](https://open-live.bilibili.com/) 申请使用 `bilibili` 模式。
 
-OBS 顶部“舰长 / 礼物插队”统计只包含服务位与等待区。暂离用户在下方独立统计。恢复用户直接按实际顺序展示，不增加额外身份徽章。
+---
 
-如果 OBS 在另一台电脑，`127.0.0.1` 指向 OBS 本机：将后端 `host` 改为合适的监听地址，再通过后端机器的局域网地址访问管理页后复制链接，或配置 `public_base_url`。
+## Docker 部署与自动化测试
 
-## 使用规则
-
-- `排队`：入队，不带备注（允许末尾空白）；已在队时保留原备注。
-- `排队 游戏ID`：入队并设置备注（支持半角空格、Tab 与全角空格分隔，刻意不匹配无空格的“排队中/排队多久”等闲聊弹幕）；已在队时仅更新备注，若弹幕携带大航海身份则就地升级为对应大航海等级。
-- `取消排队` / `退队`：观众自助退出等待区或暂离保留区并结束本周期（再排金额从零计算）；正在服务位锁定不可自助退队；暂停接收期间仍允许已入队观众退队。
-- **弹幕排队条件开关**：管理页左侧栏可实时切换 `所有人可排 / 仅本房粉丝团（有牌） / 仅点亮灯牌（佩戴中） / 仅大航海`（持久化并支持撤销）。如需“仅关注直播间可排”，选“所有人可排”并开启 B 站直播间自带的「仅关注主播可发言」即可联动。付费礼物、SC 与新上舰不受免费弹幕条件限制。
-- **大航海分级与排序**：支持 `总督(1) > 提督(2) > 舰长(3) > 礼物/SC 插队 > 免费`，同周期内等级只升不降；同大航海或礼物档位内按本周期有效金额降序、同金额按入队先后排序。
-- **SC（醒目留言）**：接入 `LIVE_OPEN_PLATFORM_SUPER_CHAT`，按 `rmb` 元换算 milli 与礼物同池累计；当观众当前无备注时自动填入 SC 留言内容（不覆盖已有备注）。
-- 后台手动添加与“改身份/金额”支持直接选择大航海身份（普通 / 舰长 / 提督 / 总督）与金额（元，最多三位小数），金额会与该 UID 的未入队礼物缓冲合并。手动设置的大航海身份跨周期持久生效：**舰长维持 30 天、提督维持 180 天、总督永久维持**（有效期内重排自动生效并可通过排队条件门槛；在“改身份/金额”中改为普通观众可随时取消，也支持“撤销上一步”回滚）。保留区禁止改为免费身份。后台额外显示未达门槛的真实累计金额，OBS 仍按有效金额展示。
-- 只累计付费礼物、SC 与上舰，金额以整数 milli 存储：1000 金瓜子 = 1000 milli = 1 元。累计不足门槛时显示金额为零，达到门槛后显示本周期实际累计金额。
-- 正在服务位不参与重排。新入队、上舰、SC、金额升级、恢复优先和手动置顶都不能替换服务位。
-- 服务位只由“开始服务下一位”“完成当前并下一位”或将当前用户移入保留区推进。
-- 恢复用户位于等待区最前，按本次恢复操作顺序。手动置顶位于恢复用户之后、其他用户之前，多次手动置顶按最近操作优先。
-- 舰长或达标礼物用户可以多次在服务 / 等待 / 保留区往返，身份、金额、备注与周期 ID 保留；保留期间礼物仍累计。
-- 完成或删除结束周期；之后重新排队金额从零开始。完成后新收到的付费事件进入下一个周期或新的礼物缓冲。
-- 未入队小额付费礼物持久化缓冲，发送排队指令或累计达标时合并并清除缓冲。
-- 暂停只阻止新的自动入队。已有用户继续累计，新的付费和上舰权益暂存，恢复接收后统一处理；主播仍可手动添加。
-- 清空主队列包括服务位和全部等待用户，保留暂离区；清空保留区只影响暂离用户。两种操作均直接生效、不弹出确认框，并校验快照版本。未入队碎礼物缓冲不属于这两个清空范围。
-- 调高门槛重启时，在场非舰长用户按新门槛校准；历史保留用户保持付费身份，恢复后本次运行期间继续保留身份。有效金额始终按当前门槛计算。
-
-“新上舰”计入实际事件金额后仍按金额排序；若其他舰长本周期金额更高，不保证超过他。
-
-## 本地模拟器
-
-管理页底部展开“本地测试模拟器”，输入 UID、昵称、弹幕、金额，可模拟老舰长弹幕、免费 / 付费礼物以及上舰 / 续费。金额输入为本次总金额，单位元。
-
-模拟器与真实适配器使用同一业务入口，会修改当前数据库。真实开放平台用户标识使用 `open_id`，手动添加时也应使用相同的 `open_id`。
-
-## B 站开放平台接入
-
-1. 在 B 站直播开放平台申请并审核通过应用，获得 App ID、Access Key ID 和 Access Key Secret。
-2. 获取主播身份码，将配置 `adapter` 改为 `bilibili` 并填入 `bilibili` 字段。
-3. 重启程序，观察后台接入日志，并通过实际弹幕、小额礼物及上舰事件验证应用获批的字段版本。
-
-适配器实现了身份码签名鉴权、开始 / 结束会话、HTTP 心跳、WebSocket 鉴权、zlib / brotli 数据包解压和断线重连（长连鉴权默认请求 `protover=2` zlib，解包器同时兼容 `protover=3` brotli）。没有真实凭据时，仅能验证事件转换与协议代码，不能宣称真实房间已经联通。
-
-当前金额映射集中在 `adapters/bilibili.py` 的 `normalize()`：付费礼物使用 `r_price × gift_num`；SC 使用 `rmb × 1000`；上舰使用事件 `price` 与 `guard_level`（1=总督、2=提督、3=舰长），按该次事件总金瓜子金额处理，不再乘 `guard_num`。缺失可靠金额、`open_id` 或 `msg_id` 时不猜测价格或伪造事件 ID。若获批接口版本语义不同，应在此处调整并用真实账单核对。
-
-V1 不处理退款或订单对账，也无法补回平台未投递的事件。
-
-## 免审网页直连备选（`bilibili_web`）
-
-若暂未通过开放平台审核、希望快速本地体验，可将 `adapter` 设为 `bilibili_web` 并在 `config.json` 中填写 `bilibili_web`：
-
-- `room_id`：必填，直播间房间号（支持短号，启动自动解析真实房间号与主播 UID）。
-- `sessdata`：强烈建议填写**非主播大号的备用小号**网页 Cookie `SESSDATA`（不填会被 B 站匿名打码导致 `uid=0` 无法识别观众）。Cookie 仅在内存中用于只读监听，绝不写入日志，请勿上传或截屏外传。
-- `buvid3`：可选，留空时启动自动从公开接口获取。
-- 如需支持 `protover=3`（Brotli）压缩数据包，可额外安装 `pip install brotli`；未安装时会自动协商 `protover=2`（zlib）。
-- 现已兼容新版 `SEND_GIFT_V2`（Protobuf `pb` 编码，含批量与盲盒）及旧版 `SEND_GIFT`。
-
-> **稳定性强烈建议（推荐优先申请官方开放平台）**：
-> - `bilibili_web` 仅作免审快速体验备选，它依赖 B 站网页端 WebSocket 私有推送协议（B 站可能不定期调整字段或切换 Protobuf 版本）。
-> - 如果在扫码直连模式下遇到 **“弹幕能正常排队，但送电池/付费礼物突然不计数、不插队”** 等类似情况，通常是 **B 站网页端更新了礼物推送协议格式** 导致。建议前往 GitHub 仓库查看并更新到最新版本，长期正式开播则强烈建议优先前往 [B 站直播开放平台](https://open-live.bilibili.com/) 申请应用并使用 `bilibili` 官方模式，最稳定、无需小号 Cookie 且字段由平台正式维护。
-> - 另外，`bilibili_web` 使用**数字 UID**，官方开放平台 `bilibili` 使用 **`open_id`**；两种模式切换时请使用不同的 `database_path`（避免旧库用户身份不互通）。
-
-## 操作与撤销
-
-左侧固定“直播快捷操作”栏集中提供完成当前并下一位、撤销、暂停/恢复接收以及手动添加用户，显示当前服务昵称。按钮区固定，表单较长时可独立滚动；手动添加可折叠。窄屏时操作栏固定在底部，手动添加默认折叠。
-
-所有管理操作直接生效，不再弹窗确认。误操作后点击管理页左侧固定操作栏的“撤销上一步”（窄屏时位于底部），可撤销最近一次有效管理操作（包括完成、删除、清空、保留/恢复、手动添加、修改备注/身份金额以及各项设置）。仅支持一步，撤销后不提供重做；下一次有效管理操作替换上一条记录。模拟器和平台事件不属于可撤销管理操作。
-
-撤销记录与操作在同一锁和 SQLite 事务内保存，重启后仍可用；无变化的操作、失败请求和重复网络请求不替换记录。撤销只恢复受影响的用户和设置，保留其他用户的新排队及付款，编号按当前队列重新计算。如果相关用户后来送礼、更新备注、重新入队等，按钮会禁用并显示原因，避免覆盖后续事件。清空后可撤销，但相关用户重新入队或产生新付款后不能直接恢复旧周期。
-
-## 并发与持久化
-
-每个应用只创建一个 `QueueCore`，其实例 `asyncio.Lock` 串行化所有状态读写；SQLite 短同步事务中不执行 `await`，网络收发在锁外。数据库另有 UID 唯一约束和服务位唯一索引。
-
-**只运行一个应用进程，不使用多 worker 或生产热重载，也不要同时启动两个程序访问同一个数据库。推荐 `python app.py`。** 启动时会对 `<database>.lock` 加跨进程独占文件锁，检测到重复实例会直接报错退出；实例 `asyncio.Lock` 用于隔离测试事件循环，不代表支持多个服务实例共享写库。
-
-SQLite 使用 WAL 和 `synchronous=FULL`。已提交的服务位、等待区、保留区、礼物缓冲、接收开关和说明在重启后恢复。旧库缺少 `announcement` 列时启动自动补齐，不清空数据。
-
-事件 ID 在事务内去重；启动时清理超过七天的记录，因此持久化去重窗口为七天。管理端网络重试复用操作 ID，并使用周期 ID 防止误操作新周期。WS 慢客户端只保留最新完整快照；断线三秒后重连并拉取快照，使用实例 ID 和 revision 丢弃旧状态。
-
-备份数据库前先正常停止程序，再复制数据库文件；不要只复制仍在写入中的 `.db` 而忽略 WAL。配置与数据库均被 `.gitignore` 排除。管理令牌拥有写权限，展示令牌只读；默认仅监听本机。如需反向代理，可设置 `public_base_url`，并避免代理访问日志记录带令牌的查询串。
-
-## 测试
+### Docker 部署
 
 ```bash
-python -m pytest tests -q
+docker build -t hanpi-live-queue .
+mkdir -p data
+# 如从宿主浏览器/OBS 访问，先在 data/config.json 填入 "host": "0.0.0.0" 与固定令牌，或首次启动后通过局域网配置
+docker run -d --name live-queue -p 8000:8000 -v "$(pwd)/data:/data" hanpi-live-queue
 ```
 
-测试使用临时真实 SQLite 数据库，不修改直播数据库，覆盖并发弹幕与礼物、门槛累计、金额排序、老舰长升级、服务位锁定、保留区多次往返、完单归零、事件去重、暂停、清空隔离、事务回滚、旧库迁移、说明实时更新及事件循环隔离。
+### 运行全量测试与抗摧残自检
 
-### 异常注入与压力自检
-
-`tests/test_hostile.py` 专测“坏数据”和“规模”：撤销记录损坏、超长/空/负数字段、金额非法输入、同一推送重复 100 次、同一 `request_id` 连点、同 UID 连击累计、数据库唯一约束兜底、混合操作后不变量、弹幕指令误判边界，以及 1000 人压测并打印耗时明细。
+仓库提供完整单元测试、前端 JS 回归以及全程使用内存库（不读写直播库、不监听端口、**可在直播中安全运行**）的异常注入与千人压测自检：
 
 ```bash
-python tests/test_hostile.py --quick   # 约 2 秒，跳过千人压测
-python tests/test_hostile.py           # 约 5 秒，含压测与耗时数字
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q                # 全部 Python 单元测试与并发/回归套件
+python tests/test_hostile.py --quick     # 约 2 秒快速抗摧残自检（加全量千人压测去掉 --quick）
+node tests/test_overlay_scroll.cjs       # 展示页滚动降级与边缘渐隐回归（可选，需 Node.js）
+node tests/test_common_js.cjs            # 快照 (revision, live_seq) 防旧覆盖与备用同步回归
 ```
 
-自检全程使用内存数据库，不读写 `queue.db`、不监听端口、不访问网络，**可以在直播中运行**。
+Windows 用户也可直接双击根目录 `自检.bat` 一键执行自检与 Pytest。
 
-Windows 下可直接双击仓库根目录的 `自检.bat`：它会依次运行异常注入自检和完整测试套件，并汇总结果。传参数则只传给自检（如 `自检.bat --quick`），且结束后不停留等待按键。
+---
 
 ## 文件结构
 
 ```text
-app.py
-queue_core.py
-schema.sql
-adapters/base.py
-adapters/mock.py
-adapters/bilibili.py
-adapters/bilibili_web.py
-static/vue.global.prod.js
-static/common.js
-static/admin.html
-static/overlay.html
-tests/test_concurrency.py
-tests/test_bilibili_adapter.py
-tests/test_bilibili_web_adapter.py
-tests/test_regressions.py
-tests/test_hostile.py
-tests/test_overlay_scroll.cjs
-pytest.ini
-启动憨批排队机.vbs
-停止憨批排队机.vbs
-config.example.json
-requirements.txt
-.gitignore
-README.md
-LICENSE
+app.py                          FastAPI 服务、WS 广播、接入向导与热切换
+queue_core.py                   线程/协程锁定队列状态机与 SQLite 事务核心
+schema.sql                      SQLite 表结构、唯一约束与触发器
+adapters/
+  base.py                       统一事件模型、弹幕指令解析与 WS 代理兼容辅助
+  bilibili.py                   B 站官方开放平台适配器
+  bilibili_web.py               B 站免审网页直连 / 二维码扫码适配器
+  mock.py                       离线体验与模拟器适配器
+static/
+  admin.html                    主播控制台（Vue 3 无构建单文件）
+  overlay.html                  OBS 透明展示页（四套主题与自适应滚动）
+  overlay-boot.html             先开直播姬防白屏本地引导页
+  common.js                     WS/HTTP 断线降级与单调快照协调器
+  vue.global.prod.js            内置离线 Vue 3 运行时
+  author-avatar.jpg             控制台与标签页内置头像
+docs/
+  rules.md                      18+ 项详细排队规则、弹幕控队与并发机制
+  images/                       控制台与 OBS 四套皮肤效果截图
+tests/
+  test_concurrency.py           并发队列、撤销事务、房管弹幕、防白屏与持久化测试
+  test_bilibili_adapter.py      开放平台协议、签名、心跳与重连状态测试
+  test_bilibili_web_adapter.py  网页协议、WBI、Protobuf 盲盒、扫码与风控测试
+  test_regressions.py           多口径排序、门槛升降与数据库迁移测试
+  test_hostile.py               内存库异常注入与千人性能自检脚本
+  test_overlay_scroll.cjs       展示页自动滚动前端 JS 回归
+  test_common_js.cjs            common.js 单调快照防倒灌前端回归
+.github/workflows/ci.yml        GitHub Actions 自动测试工作流
+Dockerfile / .dockerignore      容器化构建配置
+CHANGELOG.md                    版本更新日志
+SECURITY.md                     安全披露与排查边界说明
+启动憨批排队机.vbs / 停止憨批排队机.vbs / 自检.bat
+config.example.json / requirements.txt / requirements-dev.txt
+使用说明.txt                    便携包内面向主播的傻瓜式图文前导说明
 ```
 
 ## License
 
-本项目使用 [MIT License](LICENSE)。欢迎提交问题和改进，提交前请删除本地凭据、数据库与真实用户数据。
-
-前端滚动兼容性回归检查（开发时可选，需要 Node.js）：`node tests/test_overlay_scroll.cjs`。
+本项目采用 [MIT License](LICENSE) 开源。欢迎提 Issue 与 PR（提交前请务必确认已清理个人 `config.json`、`queue.db` 与带令牌日志）。
