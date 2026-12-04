@@ -12,6 +12,7 @@ __pycache__/
 config.json
 backups/
 docs/
+scripts/
 tests/
 *.vbs
 *.bat

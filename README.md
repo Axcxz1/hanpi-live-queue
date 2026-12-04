@@ -25,7 +25,7 @@
 
 ### 方式一：Windows 绿色免安装便携版（推荐新手，**请直接跳过下方 venv 与 pip 步骤**）
 
-1. 前往 [**GitHub Releases 最新版本**](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载最新的 Windows 便携压缩包（文件名形如 `hanpi-live-queue-v*-win64.zip`，内置独立 Python 运行环境，以页面实际版本文件与 `.sha256` 校验文件为准）。
+1. 前往 [**GitHub Releases 最新版本**](https://github.com/Axcxz1/hanpi-live-queue/releases/latest) 下载最新的 Windows 便携压缩包（文件名形如 `hanpi-live-queue-v*-win64.zip`，由 [release.yml](.github/workflows/release.yml) 在每次打 `v*` 标签时通过测试、打包与离线 E2E 后自动构建发布，附带 `.sha256` 校验文件）。
 2. 解压到非系统盘目录（如 `D:\live-queue\`，勿放在 `Program Files` 或网盘同步盘内）。
 3. 双击 **`启动憨批排队机.vbs`**（无黑框，自动以独立应用窗口打开控制台）。
 4. 首次启动会自动弹出 **「接入向导」**：可选 **B 站官方开放平台**、**B 站账号扫码直连** 或 **离线体验模式**——无需提前编辑 JSON 或重启，点保存即自动落盘配置并热切换连接，离线模式下也可先用底部模拟器调试好 OBS 皮肤再开播。
@@ -185,7 +185,12 @@ tests/
   test_hostile.py               内存库异常注入与千人性能自检脚本
   test_overlay_scroll.cjs       展示页自动滚动前端 JS 回归
   test_common_js.cjs            common.js 单调快照防倒灌前端回归
-.github/workflows/ci.yml        GitHub Actions 自动测试工作流
+.github/workflows/
+  ci.yml                        每次推送/PR 自动运行全量 Python/JS 测试与抗摧残自检
+  release.yml                   推送 v* 标签时自动跑测试、构建 Win64 便携包、E2E 验收、算 SHA256 并发布 Release
+scripts/
+  build_portable.py             Windows x64 便携包与 .sha256 可复现构建脚本
+  verify_portable.py            便携包全流程离线启动、配置持久化、重启鉴权与模拟入队 E2E 验收脚本
 Dockerfile / .dockerignore      容器化构建配置
 CHANGELOG.md                    版本更新日志
 SECURITY.md                     安全披露与排查边界说明

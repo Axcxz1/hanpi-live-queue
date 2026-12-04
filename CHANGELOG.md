@@ -14,7 +14,7 @@
 - **双状态指示与热切换隔离**：顶栏拆分为「控制台本地连接」与独立「B 站接入状态灯」（`op=8 && code=0` 鉴权通过方亮绿灯，断线附带脱敏错误码），热切换增加 `adapter_generation` 世代隔离，后台任务意外退出实时置红报错。
 - **网页直连 `SEND_GIFT_V2` Protobuf 支持**：完整解析 B 站网页端新版礼物与盲盒多结果批量包。
 - **保留区防插队开关与模式切换 UID 清理**：新增 `allow_free_hold` 控制普通粉丝能否进「过号保留区」；切换 `bilibili` / `bilibili_web` 时自动检测不兼容历史 UID（`open_id` vs 数字 UID）并支持一键清理。
-- **工程化配套升级**：拆出 [docs/rules.md](docs/rules.md)、新增控制台与四套皮肤预览图、补齐 [Dockerfile](Dockerfile) 与 [GitHub Actions CI](.github/workflows/ci.yml)、更新 [使用说明.txt](使用说明.txt)。
+- **工程化配套升级**：拆出 [docs/rules.md](docs/rules.md)、新增控制台与四套皮肤预览图、补齐 [Dockerfile](Dockerfile) 与 [GitHub Actions CI](.github/workflows/ci.yml)、新增打 `v*` 标签自动测试/构建/E2E 验收/算校验值并发布 GitHub Release 的 [release.yml](.github/workflows/release.yml) 与 `scripts/build_portable.py` / `scripts/verify_portable.py`，并同步更新 [使用说明.txt](使用说明.txt)。
 
 ### 修复与边界加固
 - **WebSocket 统一绕过系统代理**：抽取共享 `ws_connect_kwargs()`，在 `websockets 15+` 显式传入 `proxy=None`（兼容旧版 `websockets 12+`），消除加速器/系统代理导致的 API 可通但长连接失败问题。

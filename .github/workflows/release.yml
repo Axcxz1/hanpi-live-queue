@@ -1,0 +1,95 @@
+name: Release Windows Portable
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Build version label for dry-run (e.g. v1.1.0-rc1)"
+        required: true
+        default: "v1.1.0-dryrun"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run full test suite and self-checks
+        run: |
+          python -m pytest tests -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_hostile.py --quick
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/test_overlay_scroll.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/test_common_js.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows portable ZIP and SHA256
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $ver = if ($env:REF_TYPE -eq "tag") { $env:TAG_NAME } else { $env:INPUT_VERSION }
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python scripts/build_portable.py --version $ver --output-dir dist
+
+      - name: Run offline portable E2E verification
+        shell: pwsh
+        run: python scripts/verify_portable.py "dist/hanpi-live-queue-$($env:RELEASE_VERSION)-win64.zip"
+
+      - name: Upload dry-run portable build artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hanpi-live-queue-${{ env.RELEASE_VERSION }}-win64
+          path: |
+            dist/hanpi-live-queue-*.zip
+            dist/hanpi-live-queue-*.zip.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 憨批排队机 ${{ github.ref_name }}（Windows 绿色免安装版）
+          generate_release_notes: true
+          body: |
+            ## 憨批排队机 ${{ github.ref_name }}（Windows 64 位绿色免安装版）
+
+            作者：**B站UP 一个憨批_** ｜ 完整变更记录见 [`CHANGELOG.md`](CHANGELOG.md) · 使用规则见 [`docs/rules.md`](docs/rules.md)
+
+            ### 快速开始（无需安装 Python）
+            1. 下载下方 `hanpi-live-queue-${{ github.ref_name }}-win64.zip` 并解压到非只读目录（例如 `D:\憨批排队机\`，勿放进 `Program Files` 或网盘同步目录）。
+            2. 双击 `启动憨批排队机.vbs`，按首次「接入向导」选择官方开放平台 / 扫码直连 / 离线体验并点击保存即可使用。
+            3. 如先开直播姬/OBS 再开排队机，请复制控制台顶部的 **「复制防白屏本地链接（先开直播姬用）」** 粘贴进浏览器/网页源。
+
+            > ⚠️ **安全提醒**：切勿向他人分享或粘贴 `config.json` 与携带 `?token=` 的链接。下载后建议用同页附带的 `.sha256` 文件核验压缩包完整性。
+          files: |
+            dist/hanpi-live-queue-${{ env.RELEASE_VERSION }}-win64.zip
+            dist/hanpi-live-queue-${{ env.RELEASE_VERSION }}-win64.zip.sha256
