@@ -408,7 +408,17 @@ async def check_command_parsing():
     assert parse_queue_command("排队\u3000") == (False, "")
     assert parse_queue_command("排队 上号") == (True, "上号")
     assert parse_queue_command("排队  夹心饼干 ") == (True, "夹心饼干")
-    for text in ("排队中", "排队要等多久", "怎么排队", "排队吗", "我要排队"):
+    assert parse_queue_command("排队b服") == (True, "b服")
+    assert parse_queue_command("排队B服 12345") == (True, "B服 12345")
+    assert parse_queue_command("排队官服 ") == (True, "官服")
+    assert parse_queue_command("排队私服") == (True, "私服")
+    assert parse_queue_command("排队1区服") == (True, "1区服")
+    assert parse_queue_command("排队iOS服") == (True, "iOS服")
+    for text in (
+        "排队中", "排队要等多久", "怎么排队", "排队吗", "我要排队",
+        "我排队b服", "请问排队b服吗", "排队好舒服", "排队找客服", "排队不服",
+        "排队服务", "排队—b服", "排队b服…服", "排队征服",
+    ):
         assert parse_queue_command(text) is None, f"{text!r} 被误判为排队"
     assert parse_cancel_command("退队") is True
     assert parse_cancel_command("取消排队 ") is True

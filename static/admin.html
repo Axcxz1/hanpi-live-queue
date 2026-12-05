@@ -113,6 +113,7 @@
     .status.ok { color: #86efac; }
     .status.warn { color: #fde68a; }
     .status.err { color: #fda4af; }
+    .health-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #fde68a; background: rgba(253, 230, 138, 0.14); border: 1px solid rgba(253, 230, 138, 0.42); border-left: 3px solid #facc15; }
     .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
     .stack { display: grid; gap: 16px; }
     .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
@@ -453,6 +454,7 @@
       <div class="actions">
         <span class="status" :class="{ live: connected }">{{ shutDown ? '控制台：服务已关闭' : (connected ? '控制台：实时连接中' : (httpAvailable ? '控制台：定时同步中' : '控制台：3 秒自动重连')) }}</span>
         <span class="status" :class="adapterStatusClass" :title="s.adapter_status?.detail || ''">{{ adapterStatusText }}</span>
+        <span v-if="s.adapter_status?.health_note && !shutDown" class="health-badge" :title="s.adapter_status.health_note">{{ s.adapter_status.health_note }}</span>
         <button @click="openSetup" :disabled="shutDown">接入设置 · {{ adapterLabel(setupState.adapter) }}</button>
         <button @click="togglePreview" :disabled="loadingPreview || shutDown">{{ showPreview ? '收起 OBS 预览' : 'OBS 实时预览' }}</button>
         <button class="primary" @click="copyOverlay('boot')" :disabled="copying || shutDown">{{ copying ? '正在复制…' : '复制防白屏本地链接（先开直播姬用）' }}</button>

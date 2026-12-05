@@ -430,6 +430,11 @@ def test_instances_can_run_in_isolated_event_loops(tmp_path):
     ("排队", (False, "")), ("排队 ", (False, "")), ("排队　", (False, "")),
     ("排队 内容", (True, "内容")), ("排队   内容", (True, "内容")),
     ("排队　全角内容", (True, "全角内容")), ("排队\t制表内容", (True, "制表内容")),
+    ("排队b服", (True, "b服")), ("排队B服", (True, "B服")),
+    ("排队官服", (True, "官服")), ("排队亚服 666", (True, "亚服 666")),
+    ("排队b服 ", (True, "b服")),
+    ("我排队b服", None), ("排队好舒服", None), ("排队找客服", None), ("排队不服", None),
+    ("排队服务", None), ("排队b服，请问", None),
     ("排队中", None), ("排队要等多久", None), (" 排队", None), ("闲聊", None),
 ])
 def test_command_matching(text, expected):

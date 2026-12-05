@@ -673,3 +673,130 @@ async def test_qr_poll_blocks_untrusted_redirects_and_validates_wss_hosts(monkey
     assert bilibili_web._has_brotli() is False
     with pytest.raises(ValueError, match="输出上限保护"):
         list(unpack_packets(wire(5, b"compressed", 3), allow_brotli=True))
+
+
+@pytest.mark.asyncio
+async def test_web_adapter_gift_health_monitor_filters_silver_and_auto_clears(monkeypatch):
+    import base64
+
+    statuses = []
+
+    async def record_status(status):
+        statuses.append(status)
+
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": 200100, "sessdata": "s",
+    }, on_status=record_status)
+    adapter.room_id = 200100
+
+    # 1) set_health 必须保留 _last_detail 且重复调用去重
+    await adapter.report_status("reconnecting", "B站连接断开 · 重连中", "HTTP 502")
+    await adapter.set_health("测试健康提示")
+    await adapter.set_health("测试健康提示")
+    assert len(statuses) == 2
+    assert statuses[-1]["detail"] == "HTTP 502"
+    assert statuses[-1]["health_note"] == "测试健康提示"
+    await adapter.set_health("")
+    assert statuses[-1]["health_note"] == "" and statuses[-1]["detail"] == "HTTP 502"
+
+    # 2) _read 实跑：silver 免费礼物全程透明、单条未知币种不误报；连续 3 条异常 gold 触发黄标，连续 20 条正常 gold 自动熄灭
+    await adapter.report_status("connected", "已连接（网页直连）")
+    statuses.clear()
+
+    def gift_frame(tid, coin="gold", price=100, name="小花花"):
+        raw = json.dumps({
+            "cmd": "SEND_GIFT",
+            "data": {"coin_type": coin, "uid": 1001, "uname": "U", "giftName": name,
+                     "total_coin": price, "price": price, "num": 1, "tid": tid},
+        }).encode()
+        return packet(5, raw)
+
+    empty_v2 = packet(5, json.dumps({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"pb": base64.b64encode(_pb_field_int(1, 556677)).decode("ascii")},
+    }).encode())
+
+    frames = [packet(8, b'{"code":0}')]
+    # 大量 silver + 1 条未知币种灰度 -> 绝不误报
+    frames.extend(gift_frame(f"s-{i}", coin="silver", price=10, name="辣条") for i in range(6))
+    frames.append(gift_frame("u-1", coin="gold_beta", price=100, name="灰度礼物"))
+    frames.extend(gift_frame(f"s2-{i}", coin="silver", price=10, name="辣条") for i in range(4))
+    # 1 条正常 gold 清零未知计数
+    frames.append(gift_frame("g-ok-0", coin="gold", price=1000, name="花"))
+    # 穿插 silver 的 3 条异常 gold（0 元、空名称、空 V2 items）-> 在第 3 条触发 set_health（且去重只推 1 次）
+    frames.append(gift_frame("b-1", coin="gold", price=0, name="免费怪包"))
+    frames.append(gift_frame("s-mid", coin="silver", price=10, name="辣条"))
+    frames.append(gift_frame("b-2", coin="gold", price=500, name=""))
+    frames.append(empty_v2)
+    # 随后 20 条正常 gold（中间夹 silver）-> 自动清除 health_note
+    for i in range(20):
+        if i == 5:
+            frames.append(gift_frame("s-mid-2", coin="silver", price=10, name="辣条"))
+        frames.append(gift_frame(f"g-rec-{i}", coin="gold", price=1000, name="真花"))
+    frames.append(ConnectionError("done"))
+
+    with pytest.raises(ConnectionError):
+        await adapter._read(SimpleNamespace(recv=AsyncMock(side_effect=frames)), asyncio.Event())
+
+    health_notes = [s["health_note"] for s in statuses]
+    assert health_notes[0] == ""  # operation 8 connected
+    assert any("礼物金额或名称解析疑异常" in n for n in health_notes)
+    assert health_notes[-1] == ""  # 20 条正常 gold 后自动清除
+    assert all(s["state"] == "connected" for s in statuses)  # 连接灯永远保持绿灯 connected
+
+    # 3) silver 穿插下的 3 条未知币种 -> 触发币种变更健康提示
+    adapter2 = BilibiliWebAdapter(AsyncMock(return_value={}), {"room_id": 200100, "sessdata": "s"})
+    for idx in range(3):
+        adapter2.normalize_many({
+            "cmd": "SEND_GIFT",
+            "data": {"coin_type": "silver", "uid": 1, "uname": "S", "giftName": "辣条", "total_coin": 10},
+        })
+        assert adapter2.normalize_many({
+            "cmd": "SEND_GIFT",
+            "data": {"coin_type": "new_currency", "uid": 2, "uname": "U", "giftName": "新币", "total_coin": 100, "tid": f"unk-{idx}"},
+        }) == []
+    assert "币种字段疑变更" in adapter2._desired_health_note
+
+    # 4) 未知币种打断异常 gold 连续计数（gold_bad / unknown 交替不触发）
+    adapter3 = BilibiliWebAdapter(AsyncMock(return_value={}), {"room_id": 200100, "sessdata": "s"})
+    for idx in range(5):
+        adapter3._observe_gift_coin("gold_bad")
+        assert adapter3._desired_health_note == ""
+        adapter3._observe_gift_coin(f"unknown_{idx}")
+        assert adapter3._desired_health_note == ""
+
+    # 5) set_health 回调异常时不能吞掉同帧付费礼物，也不应中断 _read()，恢复后能补推
+    delivered = []
+    flaky_calls = 0
+    recovered_notes = []
+
+    async def flaky_status(status):
+        nonlocal flaky_calls
+        if status.get("health_note"):
+            flaky_calls += 1
+            if flaky_calls == 1:
+                raise RuntimeError("ws status callback failed")
+            recovered_notes.append(status["health_note"])
+
+    async def capture_sink(ev):
+        delivered.append(ev)
+
+    flaky_adapter = BilibiliWebAdapter(capture_sink, {"room_id": 200100, "sessdata": "s"}, on_status=flaky_status)
+    flaky_adapter.room_id = 200100
+    await flaky_adapter.report_status("connected", "已连接（网页直连）")
+    flaky_frames = [
+        packet(8, b'{"code":0}'),
+        gift_frame("fb-1", coin="gold", price=0, name="异常1"),
+        gift_frame("fb-2", coin="gold", price=0, name="异常2"),
+        # 第 3 条异常 gold（触发 set_health 抛异常，但 0 元仍正常入观察）
+        gift_frame("fb-3", coin="gold", price=0, name="异常3"),
+        # 紧接着正常付费礼物，必须正常投递并补推健康提示
+        gift_frame("fg-ok-1", coin="gold", price=2000, name="花"),
+        ConnectionError("done"),
+    ]
+    with pytest.raises(ConnectionError):
+        await flaky_adapter._read(SimpleNamespace(recv=AsyncMock(side_effect=flaky_frames)), asyncio.Event())
+
+    assert [e.amount_milli for e in delivered if e.kind == "gift"] == [0, 0, 0, 2000]
+    assert flaky_calls == 2
+    assert recovered_notes == ["礼物金额或名称解析疑异常，建议改用官方开放平台"]

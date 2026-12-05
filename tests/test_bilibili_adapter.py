@@ -205,7 +205,7 @@ def test_room_filter_and_numeric_string_room_id(adapter, command):
     assert adapter.normalize(data) is None
 
 
-@pytest.mark.parametrize("text", ["普通聊天", "排队中", "排队要等多久", " 排队"])
+@pytest.mark.parametrize("text", ["普通聊天", "排队中", "排队要等多久", " 排队", "我排队b服", "排队好舒服", "排队找客服"])
 def test_chatter_and_unknown_commands_ignored(adapter, text):
     data = message()
     data["data"]["msg"] = text
@@ -213,7 +213,7 @@ def test_chatter_and_unknown_commands_ignored(adapter, text):
     assert adapter.normalize({"cmd": "UNSUPPORTED"}) is None
 
 
-@pytest.mark.parametrize("text", ["排队", "排队 ", "排队　", "排队　游戏ID", "取消排队", "退队", "退队　"])
+@pytest.mark.parametrize("text", ["排队", "排队 ", "排队　", "排队　游戏ID", "排队b服", "排队官服 123", "取消排队", "退队", "退队　"])
 def test_fullwidth_and_trailing_space_commands_accepted(adapter, text):
     data = message()
     data["data"]["msg"] = text

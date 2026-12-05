@@ -55,14 +55,33 @@ def format_yuan(milli: int) -> str:
     return f"{whole}.{fraction:03d}".rstrip("0").rstrip(".")
 
 
+_NON_SERVER_SUFFIX_WORDS = (
+    "舒服", "不服", "客服", "衣服", "说服", "信服", "佩服", "折服",
+    "屈服", "口服", "驯服", "制服", "校服", "和服", "礼服", "军服",
+    "便服", "汉服", "西服", "征服", "收服", "降服", "顺服", "心服",
+    "臣服", "慑服", "敬服", "拜服", "归服", "报服", "工服", "队服",
+    "正服", "泳服", "睡服", "戏服",
+)
+_SERVER_PREFIX_RE = re.compile(
+    r"排队([A-Za-z0-9\u4e00-\u9fff]{1,6}服)(?:[ \t\u3000]+(\S[\s\S]*)|[ \t\u3000]*)?"
+)
+
+
 def parse_queue_command(text: str) -> tuple[bool, str] | None:
     # 支持半角空格、Tab 与中文输入法全角空格(U+3000)；允许“排队”后带纯空白；
-    # 刻意不接受无分隔符的“排队xxx”，避免“排队中 / 排队要等多久”等聊天弹幕误入队。
+    # 对“排队*服”（如“排队b服”“排队官服 123”）做防呆，同时排除日常误触词与非队首聊天。
     if re.fullmatch(r"排队[ \t\u3000]*", text):
         return False, ""
     match = re.fullmatch(r"排队[ \t\u3000]+(\S[\s\S]*)", text)
     if match:
         return True, match.group(1).rstrip()
+    server_match = _SERVER_PREFIX_RE.fullmatch(text)
+    if server_match:
+        prefix = server_match.group(1)
+        if not any(prefix.endswith(word) for word in _NON_SERVER_SUFFIX_WORDS):
+            extra = server_match.group(2).rstrip() if server_match.group(2) else ""
+            note = f"{prefix} {extra}" if extra else prefix
+            return True, note
     return None
 
 
@@ -248,16 +267,39 @@ class BaseAdapter(ABC):
     def __init__(self, sink: EventSink, on_status: StatusSink | None = None):
         self.sink = sink
         self.on_status = on_status
+        self._last_state: str = "connecting"
+        self._last_label: str = ""
+        self._last_detail: str = ""
+        self._health_note: str = ""
 
-    async def report_status(self, state: str, label: str, detail: str = "") -> None:
+    async def _emit_status(self) -> None:
         if self.on_status is None:
             return
         await self.on_status({
-            "state": state,
-            "label": label,
-            "detail": str(detail or "")[:160],
+            "state": self._last_state,
+            "label": self._last_label,
+            "detail": self._last_detail,
+            "health_note": self._health_note,
             "updated_at": int(time.time() * 1000),
         })
+
+    async def report_status(self, state: str, label: str, detail: str = "") -> None:
+        self._last_state = str(state or "connecting")[:32]
+        self._last_label = str(label or "")[:64]
+        self._last_detail = str(detail or "")[:160]
+        await self._emit_status()
+
+    async def set_health(self, note: str) -> None:
+        clean = str(note or "").strip()[:120]
+        if clean == self._health_note:
+            return
+        prev = self._health_note
+        self._health_note = clean
+        try:
+            await self._emit_status()
+        except Exception:
+            self._health_note = prev
+            raise
 
     @abstractmethod
     async def run(self) -> None:

@@ -1009,3 +1009,53 @@ def test_vbs_windowsapps_segment_matching_allows_custom_folder_and_skips_store_s
     )
     stop_out = res_stop.stdout.decode("gbk", errors="replace") + res_stop.stderr.decode("gbk", errors="replace")
     assert res_stop.returncode == 1 and "pythonw.exe" in stop_out
+
+
+@pytest.mark.asyncio
+async def test_promote_and_resolve_mod_target_read_app_state_once(tmp_path):
+    from adapters.base import Event
+
+    c = QueueCore(tmp_path / "sort_state_once.db", {"min_gift_price": 5})
+    await c.open()
+    try:
+        for i in range(25):
+            await c.handle_event(Event(
+                source="mock", event_id=f"ev-{i}", kind="danmaku",
+                uid=f"u{i}", nickname=f"N{i}", text="排队",
+            ))
+
+        calls = 0
+        orig_state = c._state
+
+        def counted_state():
+            nonlocal calls
+            calls += 1
+            return orig_state()
+
+        c._state = counted_state
+        async with c._lock:
+            calls = 0
+            c.db.execute("BEGIN IMMEDIATE")
+            c._next_serving()
+            c.db.execute("COMMIT")
+            # 1 次用于 _promote() 排序预取 state，1 次用于 _tick()，不随 25 名等待用户放大
+            assert calls == 2
+
+            calls = 0
+            c.db.execute("BEGIN")
+            row, err = c._resolve_mod_target("top", "5")
+            c.db.execute("COMMIT")
+            assert row is not None and err == ""
+            assert calls == 1
+
+        # set_adapter_status 放行并截断 health_note 到 120 字符
+        snap = await c.set_adapter_status({
+            "state": "connected",
+            "label": "已连接（网页直连）",
+            "detail": "",
+            "health_note": "x" * 200,
+        })
+        assert snap["adapter_status"]["state"] == "connected"
+        assert len(snap["adapter_status"]["health_note"]) == 120
+    finally:
+        await c.close()

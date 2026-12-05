@@ -62,6 +62,7 @@ class QueueCore:
             "state": "connecting",
             "label": "连接初始化中",
             "detail": "",
+            "health_note": "",
             "updated_at": 0,
         }
 
@@ -822,7 +823,8 @@ class QueueCore:
             raise QueueError("服务位尚未清空")
         rows = self.db.execute("SELECT * FROM queue_entries WHERE location='main'").fetchall()
         if rows:
-            head = min(rows, key=self._sort_key)
+            state = self._state()
+            head = min(rows, key=lambda r: self._sort_key(r, state))
             now, _ = self._tick()
             self.db.execute("""
                 UPDATE queue_entries SET location='serving',served_at=?,restored_at=NULL,
@@ -890,8 +892,9 @@ class QueueCore:
 
     def _resolve_mod_target(self, op: str, arg: str):
         rows = self.db.execute("SELECT * FROM queue_entries").fetchall()
+        state = self._state()
         serving = next((r for r in rows if r["location"] == "serving"), None)
-        main_rows = sorted((r for r in rows if r["location"] == "main"), key=self._sort_key)
+        main_rows = sorted((r for r in rows if r["location"] == "main"), key=lambda r: self._sort_key(r, state))
         hold_rows = sorted(
             (r for r in rows if r["location"] == "hold"),
             key=lambda r: (r["hold_at"], r["hold_seq"], r["id"]),
@@ -1613,6 +1616,7 @@ class QueueCore:
             "state": str(status.get("state") or "connecting")[:32],
             "label": str(status.get("label") or "")[:64],
             "detail": str(status.get("detail") or "")[:160],
+            "health_note": str(status.get("health_note") or "")[:120],
             "updated_at": int(status.get("updated_at") or (time.time_ns() // 1_000_000)),
         }
         async with self._lock:

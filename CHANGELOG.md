@@ -4,6 +4,17 @@
 
 ---
 
+## v1.1.4（2026-12-05 · 「排队*服」无空格防呆、网页礼物健康徽章与排序查询优化）
+
+### 新增与优化
+- **无空格「`排队*服`」防呆识别**（[adapters/base.py](adapters/base.py)、[docs/rules.md](docs/rules.md)、[使用说明.txt](使用说明.txt)）：`parse_queue_command()` 保留原有 `排队` 与 `排队 + 空白 + 备注` 精确匹配的同时，额外识别以「`排队` + 1~6 个字母、数字或汉字 + `服`」开头（如 `排队b服`、`排队B服`、`排队官服`、`排队b服 12345`）的常见漏打空格区服写法，并排除 `舒服 / 客服 / 衣服 / 不服 / 征服` 等日常词汇与非队首聊天。
+- **网页礼物静默协议漂移防误报监测与正交健康徽章**（[adapters/base.py](adapters/base.py)、[adapters/bilibili_web.py](adapters/bilibili_web.py)、[queue_core.py](queue_core.py)、[static/admin.html](static/admin.html)）：
+  - `BaseAdapter` 缓存连接状态与 `health_note` 并提供去重 `set_health()`；`QueueCore.set_adapter_status()` 放行 `health_note`（不新增 `state` 枚举，保持绿灯连接态不变）。
+  - `BilibiliWebAdapter` 剔除正常 `silver` 免费礼物干扰后，仅对连续未知币种或连续 `gold` 零元/空名/V2 空 `items` 异常触发顶栏独立黄色健康徽章提示，并在连续 20 条正常付费礼物后自动熄灭。
+- **队列推进与房管目标解析查询优化**（[queue_core.py](queue_core.py)）：`_promote()` 与 `_resolve_mod_target()` 预取一次 `state = self._state()` 传给 `_sort_key(r, state)`，消除高排队人数下的 `app_state` 重复读取。
+
+---
+
 ## v1.1.3（2026-12-04 · Docker 构建修复与全仓一致性/安全加固）
 
 ### 修复与加固

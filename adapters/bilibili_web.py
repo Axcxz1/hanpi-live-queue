@@ -329,6 +329,34 @@ class BilibiliWebAdapter(BaseAdapter):
         self.uid = int(raw_uid) if raw_uid.isascii() and raw_uid.isdigit() else 0
         self._anonymous_queue_count = 0
         self._anonymous_warning_at: float | None = None
+        self._gift_unknown_streak = 0
+        self._gift_bad_streak = 0
+        self._gift_healthy_streak = 0
+        self._desired_health_note = ""
+
+    def _observe_gift_coin(self, kind: str) -> None:
+        """剔除 silver 免费礼物后，按连续异常与连续正常阈值追踪网页礼物协议健康态。"""
+        if kind == "silver":
+            return
+        if kind == "gold_ok":
+            self._gift_unknown_streak = 0
+            self._gift_bad_streak = 0
+            self._gift_healthy_streak += 1
+            if self._gift_healthy_streak >= 20:
+                self._desired_health_note = ""
+            return
+        if kind == "gold_bad":
+            self._gift_unknown_streak = 0
+            self._gift_healthy_streak = 0
+            self._gift_bad_streak += 1
+            if self._gift_bad_streak >= 3:
+                self._desired_health_note = "礼物金额或名称解析疑异常，建议改用官方开放平台"
+            return
+        self._gift_bad_streak = 0
+        self._gift_healthy_streak = 0
+        self._gift_unknown_streak += 1
+        if self._gift_unknown_streak >= 3:
+            self._desired_health_note = "网页礼物币种字段疑变更，建议改用官方开放平台"
 
     def _record_anonymous_queue(self) -> None:
         self._anonymous_queue_count += 1
@@ -533,7 +561,12 @@ class BilibiliWebAdapter(BaseAdapter):
             data = message.get("data")
             if not isinstance(data, dict):
                 raise ValueError("SEND_GIFT data 必须是对象")
-            if data.get("coin_type") != "gold":
+            coin_type = data.get("coin_type")
+            if coin_type == "silver":
+                self._observe_gift_coin("silver")
+                return []
+            if coin_type != "gold":
+                self._observe_gift_coin("unknown")
                 return []
             uid_int = self._positive_uid(data.get("uid"))
             uname = data.get("uname") if isinstance(data.get("uname"), str) else ""
@@ -556,7 +589,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 data.get("giftId", 0), amount,
                 data.get("rnd", ""), data.get("batch_combo_id", ""),
             )
-            return [self._build_gift_event(
+            ev = self._build_gift_event(
                 source_cmd="SEND_GIFT",
                 room_tag=room_tag,
                 uid_int=uid_int,
@@ -569,7 +602,9 @@ class BilibiliWebAdapter(BaseAdapter):
                 orig_price=orig_price if type(orig_price) is int else None,
                 tip_price=tip_price if type(tip_price) is int else None,
                 event_id=event_id,
-            )]
+            )
+            self._observe_gift_coin("gold_bad" if (ev.amount_milli == 0 or not ev.gift_name) else "gold_ok")
+            return [ev]
 
         if base_cmd == "SEND_GIFT_V2":
             data = message.get("data")
@@ -582,6 +617,7 @@ class BilibiliWebAdapter(BaseAdapter):
             root = _pb_decode(raw_pb)
             items = _pb_msgs(root, 10)
             if not items:
+                self._observe_gift_coin("gold_bad")
                 return []
             uid_raw = _pb_int(root, 1, 0)
             uname = _pb_str(root, 2)
@@ -614,7 +650,12 @@ class BilibiliWebAdapter(BaseAdapter):
 
             events: list[Event] = []
             for idx, item in enumerate(items):
-                if _pb_str(item, 8) != "gold":
+                coin_type = _pb_str(item, 8)
+                if coin_type == "silver":
+                    self._observe_gift_coin("silver")
+                    continue
+                if coin_type != "gold":
+                    self._observe_gift_coin("unknown")
                     continue
                 count = _pb_int(item, 3, 1) or 1
                 total_coin = _pb_int(item, 7, None)
@@ -628,7 +669,7 @@ class BilibiliWebAdapter(BaseAdapter):
                     room_tag, "GIFT_V2", uid_int, _pb_int(item, 10, 0),
                     _pb_int(item, 1, 0), amount, _pb_str(item, 12), idx,
                 )
-                events.append(self._build_gift_event(
+                ev = self._build_gift_event(
                     source_cmd="SEND_GIFT_V2",
                     room_tag=room_tag,
                     uid_int=uid_int,
@@ -641,7 +682,9 @@ class BilibiliWebAdapter(BaseAdapter):
                     orig_price=orig_price if (orig_price and orig_price > 0) else None,
                     tip_price=tip_price if (tip_price and tip_price > 0) else None,
                     event_id=event_id,
-                ))
+                )
+                self._observe_gift_coin("gold_bad" if (ev.amount_milli == 0 or not ev.gift_name) else "gold_ok")
+                events.append(ev)
             return events
 
         if base_cmd == "GUARD_BUY":
@@ -861,6 +904,15 @@ class BilibiliWebAdapter(BaseAdapter):
                             await self.sink(event)
                         except Exception as exc:
                             log.warning("处理B站网页事件失败（%s: %s），已跳过单条事件",
+                                        type(exc).__name__, str(exc)[:120])
+                    if self._desired_health_note != self._health_note:
+                        desired_note = self._desired_health_note
+                        try:
+                            await self.set_health(desired_note)
+                            if desired_note:
+                                log.warning("网页礼物健康监测触发：%s", desired_note)
+                        except Exception as exc:
+                            log.warning("更新网页礼物健康提示失败（%s: %s）",
                                         type(exc).__name__, str(exc)[:120])
 
     async def _ws_heartbeat(self, ws, ready: asyncio.Event):

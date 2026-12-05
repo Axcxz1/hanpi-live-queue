@@ -1,7 +1,7 @@
 """Single source of truth for Live Queue application version and release metadata."""
 from __future__ import annotations
 
-APP_VERSION = "v1.1.3"
+APP_VERSION = "v1.1.4"
 GITHUB_REPO = "Axcxz1/hanpi-live-queue"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
