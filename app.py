@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager, suppress
@@ -32,9 +33,9 @@ logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
 class ActionBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     request_id: str = Field(min_length=8, max_length=128)
-    action: Literal["add", "accepting", "queue_requirement", "rules", "clear_main", "clear_hold", "next",
-                    "note", "delete", "top", "hold", "restore", "announcement", "hold_title",
-                    "set_payment", "display", "undo"]
+    action: Literal["add", "accepting", "queue_requirement", "rules", "clear_main", "clear_hold",
+                    "clear_manual_order", "next", "note", "delete", "top", "untop", "move", "hold",
+                    "restore", "announcement", "hold_title", "set_payment", "display", "undo"]
     uid: str = Field(default="", max_length=256)
     nickname: str = Field(default="", max_length=128)
     note: str = Field(default="", max_length=4096)
@@ -42,6 +43,7 @@ class ActionBody(BaseModel):
     hold_title: str = Field(default="", max_length=64)
     captain: bool = False
     guard_level: int | None = Field(default=None, ge=0, le=3)
+    clear_gift_priority: bool | None = None
     amount: str = Field(default="0", max_length=32)
     accepting: bool | None = None
     queue_requirement: Literal["all", "medal", "medal_wearing", "guard"] | None = None
@@ -62,6 +64,7 @@ class ActionBody(BaseModel):
     dm_control_enabled: bool | None = None
     dm_control_uids: list[str] | None = Field(default=None, max_length=100)
     cycle_id: int | None = Field(default=None, ge=1)
+    target_position: int | None = Field(default=None, ge=1, le=5000)
     expected_revision: int | None = Field(default=None, ge=0)
     expected_updated_at: int | None = Field(default=None, ge=0)
     overlay_font_size: int | None = Field(default=None, ge=12, le=48)
@@ -69,6 +72,10 @@ class ActionBody(BaseModel):
     overlay_badge_font_size: int | None = Field(default=None, ge=10, le=40)
     overlay_stats_font_size: int | None = Field(default=None, ge=12, le=48)
     overlay_announcement_font_size: int | None = Field(default=None, ge=12, le=60)
+    overlay_announcement_scroll: Literal["auto", "always", "off"] | None = None
+    overlay_show_stats: bool | None = None
+    overlay_show_badge: bool | None = None
+    overlay_show_note_prefix: bool | None = None
     overlay_ui_scale: int | None = Field(default=None, ge=50, le=150)
     overlay_visible_count: int | None = Field(default=None, ge=1, le=50)
     overlay_hold_visible_count: int | None = Field(default=None, ge=1, le=50)
@@ -83,19 +90,21 @@ class ActionBody(BaseModel):
             self.overlay_font_size, self.overlay_visible_count, self.overlay_scroll_speed
         )):
             raise ValueError("需要完整的字号、可见人数和滚动速度设置")
-        if self.action in ("add", "note", "delete", "top", "hold", "restore", "set_payment"):
+        if self.action in ("add", "note", "delete", "top", "untop", "move", "hold", "restore", "set_payment"):
             if not self.uid:
                 raise ValueError("此操作需要 UID")
-        if self.action in ("note", "delete", "top", "hold", "restore", "set_payment"):
+        if self.action in ("note", "delete", "top", "untop", "move", "hold", "restore", "set_payment"):
             if self.cycle_id is None:
                 raise ValueError("此操作需要 cycle_id")
+        if self.action == "move" and self.target_position is None:
+            raise ValueError("调整名次需要 target_position")
         if self.action == "accepting" and self.accepting is None:
             raise ValueError("需要 accepting 布尔值")
         if self.action == "queue_requirement" and self.queue_requirement is None:
             raise ValueError("需要 queue_requirement 条件")
-        if self.action in ("clear_main", "clear_hold"):
+        if self.action in ("clear_main", "clear_hold", "clear_manual_order", "move"):
             if self.expected_revision is None:
-                raise ValueError("清空需要 expected_revision")
+                raise ValueError("此操作需要 expected_revision")
         return self
 
 
@@ -247,19 +256,26 @@ def _persist_config(config: dict) -> None:
         _redact_log_tokens(log_candidate)
 
 
+_LOG_TOKEN_RE = re.compile(rb"token=[^\s&\"']+")
+
+
 def _redact_log_tokens(log_path: Path) -> None:
-    """首次向导将临时令牌固化进 config.json 后，自动脱敏日志中的管理地址并收紧日志权限。"""
+    """首次向导将临时令牌固化进 config.json 后，原地等字节脱敏日志中的管理令牌并收紧日志权限。"""
     try:
         if not log_path.is_file():
             return
-        text = log_path.read_text(encoding="utf-8", errors="ignore")
-        if "token=" not in text:
-            return
-        redacted_lines = [
-            "管理页面地址: [已隐藏，请以 config.json 为准]" if "token=" in line else line
-            for line in text.splitlines()
-        ]
-        log_path.write_text("\n".join(redacted_lines) + "\n", encoding="utf-8")
+        with open(log_path, "r+b") as fh:
+            raw = fh.read()
+            if b"token=" not in raw:
+                return
+            redacted = _LOG_TOKEN_RE.sub(
+                lambda m: b"tok***" + b"*" * (len(m.group(0)) - 6),
+                raw,
+            )
+            if redacted != raw:
+                fh.seek(0)
+                fh.write(redacted)
+                fh.flush()
         _restrict_file_permissions(log_path)
     except Exception as exc:
         log.warning("清理日志中的临时令牌失败（%s）", type(exc).__name__)
@@ -413,6 +429,7 @@ async def lifespan(app: FastAPI):
     app.state.qr_sessions = {}
     app.state.adapter_lock = asyncio.Lock()
     app.state.adapter_task = None
+    app.state.pending_rollback_state = None
     app.state.update_task = None
     try:
         await core.set_adapter_status(_initial_adapter_status(config["adapter"]))
@@ -689,8 +706,13 @@ async def save_setup(body: SetupBody, request: Request):
 
         raw_cfg_path = current.get("_config_path")
         cfg_file = Path(raw_cfg_path) if raw_cfg_path else None
-        had_cfg_file = bool(cfg_file and cfg_file.is_file())
-        prev_cfg_bytes = cfg_file.read_bytes() if had_cfg_file else None
+        rollback_tmp = cfg_file.with_suffix(cfg_file.suffix + ".rollback.tmp") if cfg_file else None
+        pending_rollback = getattr(target_app.state, "pending_rollback_state", None)
+        if isinstance(pending_rollback, tuple) and len(pending_rollback) == 2:
+            had_cfg_file, prev_cfg_bytes = pending_rollback
+        else:
+            had_cfg_file = bool(cfg_file and cfg_file.is_file())
+            prev_cfg_bytes = cfg_file.read_bytes() if had_cfg_file else None
 
         persist_task: asyncio.Task | None = None
         target_app.state.adapter_generation = next_generation
@@ -714,6 +736,10 @@ async def save_setup(body: SetupBody, request: Request):
             target_app.state.adapter_task = _start_adapter_task(new_adapter, target_app, next_generation)
             if body.qr_id.strip():
                 _prune_qr_sessions(target_app).pop(body.qr_id.strip(), None)
+            target_app.state.pending_rollback_state = None
+            if rollback_tmp is not None:
+                with suppress(OSError):
+                    rollback_tmp.unlink(missing_ok=True)
         except BaseException as exc:
             if persist_task is not None:
                 while not persist_task.done():
@@ -727,12 +753,49 @@ async def save_setup(body: SetupBody, request: Request):
                     with suppress(Exception):
                         persist_task.result()
             if cfg_file is not None:
+                rollback_completed = False
                 try:
                     if had_cfg_file and prev_cfg_bytes is not None:
-                        cfg_file.write_bytes(prev_cfg_bytes)
+                        assert rollback_tmp is not None
+                        restored = False
+                        staging_tmp: Path | None = None
+                        try:
+                            need_stage = True
+                            if rollback_tmp.is_file():
+                                with suppress(OSError):
+                                    need_stage = rollback_tmp.read_bytes() != prev_cfg_bytes
+                            if need_stage:
+                                staging_tmp = cfg_file.with_name(
+                                    f"{cfg_file.name}.rollback.{secrets.token_hex(4)}.tmp"
+                                )
+                                staging_tmp.write_bytes(prev_cfg_bytes)
+                                _restrict_file_permissions(staging_tmp)
+                                os.replace(staging_tmp, rollback_tmp)
+                                staging_tmp = None
+                            os.replace(rollback_tmp, cfg_file)
+                            restored = True
+                        except OSError:
+                            cfg_file.write_bytes(prev_cfg_bytes)
+                            restored = True
+                        finally:
+                            if staging_tmp is not None:
+                                with suppress(OSError):
+                                    staging_tmp.unlink(missing_ok=True)
+                            if restored:
+                                rollback_completed = True
+                                target_app.state.pending_rollback_state = None
+                                with suppress(OSError):
+                                    rollback_tmp.unlink(missing_ok=True)
+                            else:
+                                target_app.state.pending_rollback_state = (True, prev_cfg_bytes)
+                        _restrict_file_permissions(cfg_file)
                     elif not had_cfg_file:
                         cfg_file.unlink(missing_ok=True)
+                        rollback_completed = True
+                        target_app.state.pending_rollback_state = None
                 except OSError as rollback_exc:
+                    if not rollback_completed:
+                        target_app.state.pending_rollback_state = (had_cfg_file, prev_cfg_bytes)
                     log.warning("回滚 config.json 失败（%s）", type(rollback_exc).__name__)
             restore_gen = getattr(target_app.state, "adapter_generation", next_generation) + 1
             target_app.state.adapter_generation = restore_gen

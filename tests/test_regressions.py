@@ -1059,3 +1059,289 @@ async def test_promote_and_resolve_mod_target_read_app_state_once(tmp_path):
         assert len(snap["adapter_status"]["health_note"]) == 120
     finally:
         await c.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_db_migrates_manual_order_and_issue2_display_columns(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy_pre_v115.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+        CREATE TABLE app_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            accepting INTEGER NOT NULL DEFAULT 1,
+            announcement TEXT NOT NULL DEFAULT '',
+            revision INTEGER NOT NULL DEFAULT 0,
+            operation_seq INTEGER NOT NULL DEFAULT 0,
+            min_gift_price_milli INTEGER,
+            last_time_ms INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO app_state (id, min_gift_price_milli) VALUES (1, 20000);
+        CREATE TABLE queue_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid TEXT NOT NULL UNIQUE,
+            nickname TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            tier TEXT NOT NULL CHECK (tier IN ('free', 'gift', 'captain')),
+            location TEXT NOT NULL CHECK (location IN ('main', 'serving', 'hold')),
+            enqueued_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            hold_at INTEGER,
+            hold_seq INTEGER,
+            restored_at INTEGER,
+            restore_seq INTEGER,
+            manual_top_seq INTEGER,
+            raw_amount_milli INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO queue_entries (uid, nickname, tier, location, enqueued_at, updated_at)
+        VALUES ('u1', '老用户', 'free', 'main', 1000, 1000);
+        INSERT INTO queue_entries (uid, nickname, tier, location, enqueued_at, updated_at)
+        VALUES ('u2', '已删用户', 'free', 'main', 1001, 1001);
+        DELETE FROM queue_entries WHERE uid='u2';
+    """)
+    conn.close()
+
+    c = QueueCore(db_path, {"min_gift_price": 5})
+    await c.open()
+    try:
+        # 1) 模拟 v1.1.4 留存的有效 undo_action（启动门槛 5000，DB 运行时门槛 20000，无 threshold_scope）
+        old_row = dict(c.db.execute(
+            "SELECT id, uid, nickname, note, tier, location, enqueued_at, updated_at, "
+            "hold_at, hold_seq, restored_at, restore_seq, manual_top_seq, raw_amount_milli "
+            "FROM queue_entries WHERE uid='u1'"
+        ).fetchone())
+        c.db.execute("BEGIN IMMEDIATE")
+        c.db.execute("INSERT OR REPLACE INTO undo_action VALUES (1, ?)", (json.dumps({
+            "action": "add",
+            "threshold": 5000,
+            "state": {},
+            "pending_payments": {},
+            "manual_guards": {},
+            "pending_guard": {},
+            "uid_versions": {"u1": 1},
+            "queue_entries": {"u1": [None, old_row]},
+        }, ensure_ascii=False),))
+        c.db.execute("INSERT OR REPLACE INTO uid_versions VALUES ('u1', 1)")
+        c.db.execute("COMMIT")
+        c._undo_cache = None
+
+        snap0 = await c.snapshot()
+        assert snap0["undo"]["available"] is True
+        assert snap0["display"]["min_gift_price"] == "20"
+        await c.action({"request_id": "mig-undo-1", "action": "undo"})
+        assert (await c.snapshot())["main"] == []
+
+        # 升级后的 queue_entries 必须同样强制 CHECK：非 main 行不得带 manual_order
+        with pytest.raises(sqlite3.IntegrityError):
+            c.db.execute("""
+                INSERT INTO queue_entries (uid, nickname, tier, location, enqueued_at, updated_at, manual_order)
+                VALUES ('bad', 'Bad', 'free', 'serving', 1, 1, 1)
+            """)
+
+        add_res = await c.action({
+            "request_id": "mig-add-u1", "action": "add", "uid": "u1", "nickname": "老用户", "note": "",
+        })
+        # 迁移重建表绝不能回退 sqlite_sequence，曾用周期 2 已删时新周期必须从 3 起
+        assert add_res["snapshot"]["main"][0]["cycle_id"] == 3
+        res = await c.action({
+            "request_id": "mig-move-1",
+            "action": "move",
+            "uid": "u1",
+            "cycle_id": add_res["snapshot"]["main"][0]["cycle_id"],
+            "target_position": 1,
+            "expected_revision": add_res["snapshot"]["revision"],
+        })
+        assert snap0["display"]["announcement_scroll"] == "auto"
+        assert snap0["display"]["show_stats"] is True
+        assert snap0["display"]["show_badge"] is True
+        assert snap0["display"]["show_note_prefix"] is False
+        assert res["snapshot"]["main"][0]["uid"] == "u1"
+    finally:
+        await c.close()
+
+
+@pytest.mark.asyncio
+async def test_v114_upgrade_undo_restore_and_hold_preserved_gift(tmp_path):
+    import json
+    import sqlite3
+
+    v114_ddl = """
+        CREATE TABLE app_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            accepting INTEGER NOT NULL DEFAULT 1,
+            guard_priority_enabled INTEGER NOT NULL DEFAULT 1,
+            gift_priority_enabled INTEGER NOT NULL DEFAULT 1,
+            priority_order TEXT NOT NULL DEFAULT 'guard_first',
+            gift_amount_enabled INTEGER NOT NULL DEFAULT 1,
+            min_gift_price_milli INTEGER DEFAULT 20000,
+            gift_name_enabled INTEGER NOT NULL DEFAULT 0,
+            priority_gift_names TEXT NOT NULL DEFAULT '[]',
+            blind_box_mode TEXT NOT NULL DEFAULT 'cost',
+            allow_free_hold INTEGER NOT NULL DEFAULT 1,
+            dm_control_enabled INTEGER NOT NULL DEFAULT 0,
+            dm_control_uids TEXT NOT NULL DEFAULT '[]',
+            announcement TEXT NOT NULL DEFAULT '',
+            hold_title TEXT NOT NULL DEFAULT '过号保留区',
+            overlay_font_size INTEGER NOT NULL DEFAULT 23,
+            overlay_ui_scale INTEGER NOT NULL DEFAULT 100,
+            overlay_visible_count INTEGER NOT NULL DEFAULT 12,
+            overlay_hold_visible_count INTEGER NOT NULL DEFAULT 4,
+            overlay_scroll_speed INTEGER NOT NULL DEFAULT 24,
+            overlay_theme TEXT NOT NULL DEFAULT 'starlight',
+            overlay_opacity INTEGER NOT NULL DEFAULT 90,
+            revision INTEGER NOT NULL DEFAULT 3,
+            operation_seq INTEGER NOT NULL DEFAULT 5,
+            last_time_ms INTEGER NOT NULL DEFAULT 1000
+        );
+        INSERT INTO app_state (id) VALUES (1);
+        CREATE TABLE queue_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid TEXT NOT NULL UNIQUE,
+            nickname TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            tier TEXT NOT NULL CHECK (tier IN ('free', 'gift', 'captain')),
+            guard_level INTEGER NOT NULL DEFAULT 0,
+            raw_amount_milli INTEGER NOT NULL DEFAULT 0,
+            gift_priority_hit INTEGER NOT NULL DEFAULT 0,
+            location TEXT NOT NULL CHECK (location IN ('main', 'serving', 'hold')),
+            enqueued_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            served_at INTEGER,
+            hold_at INTEGER,
+            hold_seq INTEGER,
+            restored_at INTEGER,
+            restore_seq INTEGER,
+            manual_top_seq INTEGER
+        );
+        CREATE TABLE pending_payments (
+            uid TEXT PRIMARY KEY,
+            nickname TEXT NOT NULL DEFAULT '',
+            raw_amount_milli INTEGER NOT NULL DEFAULT 0,
+            captain_pending INTEGER NOT NULL DEFAULT 0,
+            guard_level_pending INTEGER NOT NULL DEFAULT 0,
+            gift_priority_hit INTEGER NOT NULL DEFAULT 0,
+            note_pending TEXT NOT NULL DEFAULT '',
+            first_event_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE manual_guards (
+            uid TEXT PRIMARY KEY,
+            guard_level INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE processed_events (
+            source TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            processed_at INTEGER NOT NULL,
+            PRIMARY KEY (source, event_id)
+        );
+        CREATE TABLE undo_action (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            payload TEXT NOT NULL
+        );
+    """
+
+    # 场景 A：v1.1.4 刚执行 restore（主队列已有 restored_at!=NULL, tier='gift'），升级后仍可 undo 回 hold
+    db_restore = tmp_path / "v114_restore_undo.db"
+    conn = sqlite3.connect(db_restore)
+    try:
+        conn.executescript(v114_ddl)
+        after_row = {
+            "id": 1, "uid": "u_r", "nickname": "R", "note": "",
+            "tier": "gift", "guard_level": 0, "raw_amount_milli": 5000,
+            "gift_priority_hit": 0, "location": "main",
+            "enqueued_at": 100, "updated_at": 1000, "served_at": None,
+            "hold_at": None, "hold_seq": None,
+            "restored_at": 1000, "restore_seq": 5, "manual_top_seq": None,
+        }
+        before_row = {
+            "id": 1, "uid": "u_r", "nickname": "R", "note": "",
+            "tier": "gift", "guard_level": 0, "raw_amount_milli": 5000,
+            "gift_priority_hit": 0, "location": "hold",
+            "enqueued_at": 100, "updated_at": 500, "served_at": None,
+            "hold_at": 500, "hold_seq": 2,
+            "restored_at": None, "restore_seq": None, "manual_top_seq": None,
+        }
+        conn.execute(
+            "INSERT INTO queue_entries VALUES (1,'u_r','R','','gift',0,5000,0,'main',100,1000,NULL,NULL,NULL,1000,5,NULL)"
+        )
+        conn.execute(
+            "INSERT INTO undo_action (id, payload) VALUES (1, ?)",
+            (json.dumps({
+                "action": "restore",
+                "threshold": 20000,
+                "state": {},
+                "queue_entries": {"u_r": [before_row, after_row]},
+                "pending_payments": {},
+                "manual_guards": {},
+            }),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c1 = QueueCore(str(db_restore), {"min_gift_price": 20})
+    await c1.open()
+    try:
+        assert (await c1.snapshot())["undo"]["available"]
+        await c1.action({"request_id": "v114-undo-restore", "action": "undo"})
+        hold_rows = (await c1.snapshot())["hold"]
+        assert len(hold_rows) == 1 and hold_rows[0]["uid"] == "u_r"
+    finally:
+        await c1.close()
+
+    # 场景 B：v1.1.4 刚对恢复后的礼物用户执行 hold，升级后 undo 回主队列仍保留 preserved_gift=1，调门槛也不降级
+    db_hold = tmp_path / "v114_hold_undo.db"
+    conn = sqlite3.connect(db_hold)
+    try:
+        conn.executescript(v114_ddl)
+        before_main = {
+            "id": 1, "uid": "u_h", "nickname": "H", "note": "",
+            "tier": "gift", "guard_level": 0, "raw_amount_milli": 5000,
+            "gift_priority_hit": 0, "location": "main",
+            "enqueued_at": 100, "updated_at": 800, "served_at": None,
+            "hold_at": None, "hold_seq": None,
+            "restored_at": 800, "restore_seq": 3, "manual_top_seq": None,
+        }
+        after_hold = {
+            "id": 1, "uid": "u_h", "nickname": "H", "note": "",
+            "tier": "gift", "guard_level": 0, "raw_amount_milli": 5000,
+            "gift_priority_hit": 0, "location": "hold",
+            "enqueued_at": 100, "updated_at": 1000, "served_at": None,
+            "hold_at": 1000, "hold_seq": 5,
+            "restored_at": None, "restore_seq": None, "manual_top_seq": None,
+        }
+        conn.execute(
+            "INSERT INTO queue_entries VALUES (1,'u_h','H','','gift',0,5000,0,'hold',100,1000,NULL,1000,5,NULL,NULL,NULL)"
+        )
+        conn.execute(
+            "INSERT INTO undo_action (id, payload) VALUES (1, ?)",
+            (json.dumps({
+                "action": "hold",
+                "threshold": 20000,
+                "state": {},
+                "queue_entries": {"u_h": [before_main, after_hold]},
+                "pending_payments": {},
+                "manual_guards": {},
+            }),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c2 = QueueCore(str(db_hold), {"min_gift_price": 20})
+    await c2.open()
+    try:
+        assert (await c2.snapshot())["undo"]["available"]
+        await c2.action({"request_id": "v114-undo-hold", "action": "undo"})
+        # 撤销回到 main 后即使提高门槛重算，依然保留历史礼物身份
+        await c2.action({"request_id": "v114-raise-rules", "action": "rules", "min_gift_price": "30"})
+        main_rows = (await c2.snapshot())["main"]
+        assert len(main_rows) == 1 and main_rows[0]["uid"] == "u_h"
+        assert main_rows[0]["tier"] == "gift"
+    finally:
+        await c2.close()

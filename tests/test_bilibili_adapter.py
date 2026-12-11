@@ -566,3 +566,13 @@ async def test_open_live_run_failure_reports_reconnecting_with_sanitized_code(mo
     reconn = [s for s in statuses if s["state"] == "reconnecting"]
     assert reconn and "7007" in reconn[-1]["detail"]
     assert "secret-code-7007" not in reconn[-1]["detail"]
+
+
+@pytest.mark.parametrize("text", [
+    "排队等开服", "排队炸服", "排队合服", "排队换服", "排队关服",
+    "排队停服", "排队转服", "排队滚服", "排队卡服", "排队进服", "排队修服",
+])
+def test_parse_queue_command_ignores_gaming_server_verb_chat(text):
+    from adapters.base import parse_queue_command
+
+    assert parse_queue_command(text) is None

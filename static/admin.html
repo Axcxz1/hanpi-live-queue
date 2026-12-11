@@ -144,9 +144,17 @@
     .badge.captain { background: linear-gradient(135deg, #0284c7, #6366f1); color: #f0f9ff; }
     .badge.gift { background: linear-gradient(135deg, #db2777, #9333ea); color: #fdf2f8; }
     .amount { font-weight: 700; color: #fde68a; }
-    .queue-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 10px; border-top: 1px solid rgba(165, 180, 252, 0.16); padding: 15px 0; }
+    .queue-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 10px; border-top: 1px solid rgba(165, 180, 252, 0.16); padding: 15px 0; transition: background .15s, opacity .15s; }
+    .queue-row.draggable { cursor: grab; }
+    .queue-row.draggable .identity, .queue-row.draggable .uid, .queue-row.draggable .muted { cursor: text; }
+    .queue-row.draggable .note-editor, .queue-row.draggable .row-actions { cursor: default; }
+    .queue-row.dragging { opacity: 0.45; }
+    .queue-row.drag-over { box-shadow: inset 0 3px 0 #7dd3fc; background: rgba(125, 211, 252, 0.08); }
     .queue-row:last-child { padding-bottom: 0; }
-    .position { color: #8c9cc4; font-size: 21px; font-weight: 700; }
+    .position { color: #8c9cc4; font-size: 21px; font-weight: 700; display: flex; flex-direction: column; align-items: center; }
+    .drag-handle { display: inline-block; cursor: grab; color: #7dd3fc; font-size: 13px; letter-spacing: 1px; user-select: none; margin-top: 2px; }
+    .rank-jump { display: inline-flex; align-items: center; gap: 4px; }
+    .rank-jump input { width: 58px; padding: 4px 6px; font-size: 12px; }
     .name { font-weight: 700; font-size: 16px; overflow-wrap: anywhere; }
     .uid { color: #8a99bf; font-size: 11px; overflow-wrap: anywhere; }
     .note-editor { display: flex; gap: 7px; margin: 9px 0; }
@@ -518,8 +526,15 @@
           </label>
           <strong class="amount">{{ announcementFontSizeDraft }} px</strong>
         </div>
+        <label class="space-top">滚动方式
+          <select v-model="announcementScrollDraft" @change="announcementDirty = true">
+            <option value="auto">智能判断（放得下时自动不滚，超出才滚 · 推荐）</option>
+            <option value="always">始终滚动</option>
+            <option value="off">关闭滚动（静态居中换行显示）</option>
+          </select>
+        </label>
         <div class="section-title space-top">
-          <span class="muted small">{{ announcementDraft.length }} / 200<span v-if="announcementDirty && (s.announcement !== announcementDraft || (s.display.announcement_font_size ?? 22) !== announcementFontSizeDraft)"> · 有未保存修改</span></span>
+          <span class="muted small">{{ announcementDraft.length }} / 200<span v-if="announcementDirty && (s.announcement !== announcementDraft || (s.display.announcement_font_size ?? 22) !== announcementFontSizeDraft || (s.display.announcement_scroll || 'auto') !== announcementScrollDraft)"> · 有未保存修改</span></span>
           <div class="actions"><button @click="saveAnnouncement('')" :disabled="disabled">清空说明</button><button class="primary" @click="saveAnnouncement(announcementDraft)" :disabled="disabled">保存说明</button></div>
         </div>
       </details>
@@ -567,6 +582,11 @@
           <label>滚动速度（0–200）<input type="number" min="0" max="200" step="1" v-model.number="displayDraft.overlay_scroll_speed"></label>
           <label>紧凑度（50–150%）<input type="number" min="50" max="150" step="1" v-model.number="displayDraft.overlay_ui_scale"></label>
         </div>
+        <div class="space-top">
+          <label class="rule-check"><input type="checkbox" v-model="displayDraft.overlay_show_stats" @change="displayDirty = true"> 显示顶部舰长 / 礼物统计栏</label>
+          <label class="rule-check"><input type="checkbox" v-model="displayDraft.overlay_show_badge" @change="displayDirty = true"> 显示观众头衔标签（关闭后自动左移补位）</label>
+          <label class="rule-check"><input type="checkbox" v-model="displayDraft.overlay_show_note_prefix" @change="displayDirty = true"> 备注前显示「备注：」前缀</label>
+        </div>
         <details class="space-top">
           <summary><span class="summary-title">高级单独微调（一般无需修改）</span></summary>
           <div class="opacity-row">
@@ -592,7 +612,7 @@
           <span class="muted small">0 = 停在顶部，只显示可见人数以内的用户，OBS 中其余不可见。</span>
           <div class="actions">
             <button type="button" @click="togglePreview">{{ showPreview ? '收起预览' : '打开实时预览' }}</button>
-            <button class="primary" @click="saveDisplay" :disabled="disabled">保存展示设置</button>
+            <button class="primary" @click="saveDisplay()" :disabled="disabled">保存展示设置</button>
           </div>
         </div>
         <p v-if="speedZeroHiddenWarning" class="feedback error" role="status">{{ speedZeroHiddenWarning }}</p>
@@ -635,19 +655,46 @@
         </section>
 
         <section class="panel">
-          <div class="section-title"><h2>等待主队列 <span class="muted small">{{ searchTerm ? filteredMain.length + ' / ' + s.main.length : s.main.length }} 人</span></h2><span class="muted small"><template v-if="s.guard_stats && (s.guard_stats.governor || s.guard_stats.admiral)">总督 {{ s.guard_stats.governor }} · 提督 {{ s.guard_stats.admiral }} · 舰长 {{ s.guard_stats.captain }}</template><template v-else>舰长 {{ s.stats.captain }}</template> · 礼物/SC {{ s.stats.gift }}（含服务位）</span></div>
+          <div class="section-title">
+            <div class="actions">
+              <h2>等待主队列 <span class="muted small">{{ searchTerm ? filteredMain.length + ' / ' + s.main.length : s.main.length }} 人</span></h2>
+              <button v-if="manualOrderCount > 0" type="button" class="small" style="padding:3px 9px" :disabled="disabled" @click="clearManualOrder">取消全部固定（{{ manualOrderCount }}）</button>
+            </div>
+            <span class="muted small"><template v-if="s.guard_stats && (s.guard_stats.governor || s.guard_stats.admiral)">总督 {{ s.guard_stats.governor }} · 提督 {{ s.guard_stats.admiral }} · 舰长 {{ s.guard_stats.captain }}</template><template v-else>舰长 {{ s.stats.captain }}</template> · 礼物/SC {{ s.stats.gift }}（含服务位）</span>
+          </div>
+          <p v-if="!searchTerm && s.main.length > 1" class="hint">提示：可按住左侧 ⋮⋮ 手柄或卡片空白处拖拽调序，或直接输入等待名次跳转；锁定前列后可随时点「取消固定」或「取消全部固定」放回自动排序。</p>
+          <p v-else-if="searchTerm && filteredMain.length > 1" class="hint">搜索筛选期间暂不支持拖拽，请使用每行内的「调名次」直接指定等待第几位。</p>
           <p v-if="!s.main.length" class="empty">暂无等待用户</p>
           <p v-else-if="!filteredMain.length" class="empty">等待区没有匹配“{{ searchQuery.trim() }}”的用户</p>
-          <article v-for="entry in filteredMain" :key="entry.cycle_id" class="queue-row space-top">
-            <div class="position">{{ entry.number }}</div>
+          <article v-for="entry in filteredMain" :key="entry.cycle_id" class="queue-row space-top"
+            :class="{ draggable: !disabled && !searchTerm && s.main.length > 1, dragging: dragSource && dragSource.cycle_id === entry.cycle_id, 'drag-over': dragOverCycleId === entry.cycle_id && dragSource && dragSource.cycle_id !== entry.cycle_id }"
+            :draggable="dragArmedCycleId === entry.cycle_id && !disabled && !searchTerm && s.main.length > 1"
+            @mousedown="onRowPointerDown($event, entry)"
+            @mouseup="dragArmedCycleId = null"
+            @dragstart="onDragStart($event, entry)"
+            @dragover="onDragOver($event, entry)"
+            @dragleave="onDragLeave($event, entry)"
+            @drop="onDrop($event, entry)"
+            @dragend="onDragEnd">
+            <div class="position">
+              <span>{{ entry.number }}</span>
+              <span v-if="!disabled && !searchTerm && s.main.length > 1" class="drag-handle" title="按住拖动调整排队位置" aria-hidden="true">⋮⋮</span>
+            </div>
             <div class="min-w-0">
-              <div class="identity"><span class="name">{{ entry.nickname }}</span><span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span><span v-if="entry.manual_guard" class="muted small">({{ manualGuardText(entry.manual_guard) }})</span><span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span></div>
+              <div class="identity"><span class="name">{{ entry.nickname }}</span><span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span><span v-if="entry.manual_order != null" class="badge">固定顺位</span><span v-else-if="entry.manual_top_seq != null" class="badge">已置顶</span><span v-if="entry.manual_guard" class="muted small">({{ manualGuardText(entry.manual_guard) }})</span><span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span></div>
               <p v-if="entry.raw_amount_milli > 0 && entry.effective_amount === '0'" class="muted small">(已累计 ¥{{ entry.raw_amount }})</p>
               <p class="uid">UID {{ entry.uid }}<template v-if="isLegacyMismatchUid(entry.uid)"> · 旧模式UID</template></p>
               <div class="note-editor"><input v-model="noteDrafts[entry.cycle_id]" @input="dirtyNotes[entry.cycle_id] = true" :maxlength="s.display.max_note_length" :aria-label="entry.nickname + '的备注'" placeholder="排队备注"><button :disabled="disabled || !dirtyNotes[entry.cycle_id]" @click="saveNote(entry)">保存备注</button></div>
               <div class="actions row-actions">
                 <button :disabled="disabled" @click="openPayment(entry)">改身份/金额</button>
-                <button :disabled="disabled || entry.restore_seq !== null" @click="run('top', identity(entry))">手动置顶</button>
+                <button v-if="!isTopManualOrder(entry)" :disabled="disabled || (entry.restore_seq !== null && entry.manual_order == null)" @click="run('top', identity(entry))">手动置顶</button>
+                <button v-if="entry.manual_order != null || entry.manual_top_seq != null" :disabled="disabled" @click="run('untop', identity(entry))">{{ entry.manual_order != null ? '取消固定' : '取消置顶' }}</button>
+                <span v-if="s.main.length > 1" class="rank-jump">
+                  <span class="muted small">等待第</span>
+                  <input type="number" min="1" :max="s.main.length" step="1" v-model.number="rankDrafts[entry.cycle_id]" @input="dirtyRanks[entry.cycle_id] = true" :disabled="disabled" :aria-label="entry.nickname + '的目标等待名次'" title="输入等待主队列中的目标名次（1 为下一位服务）">
+                  <span class="muted small">位</span>
+                  <button type="button" :disabled="disabled" @click="moveToRank(entry)">调名次</button>
+                </span>
                 <button :disabled="disabled || (!s.rules?.allow_free_hold && entry.tier === 'free')" @click="hold(entry)">移入保留</button>
                 <button class="danger" :disabled="disabled" @click="run('delete', identity(entry))">删除</button>
               </div>
@@ -807,6 +854,10 @@
         </label>
         <p class="hint">手动设置有效期：舰长 30 天 · 提督 180 天 · 总督永久；改回普通观众立即取消手动大航海。</p>
         <label class="space-top">目标累计金额（元）<input :value="paymentEdit.amount" @input="paymentEdit.amount = $event.target.value" type="number" min="0" step="0.001" required :disabled="busy"></label>
+        <label v-if="paymentEdit.has_gift_priority" class="rule-check space-top">
+          <input type="checkbox" v-model="paymentEdit.clear_gift_priority" :disabled="busy">
+          <span>取消指定礼物插队资格（按大航海与金额重新判定）</span>
+        </label>
         <p class="hint">保存会覆盖本周期真实累计金额，并按身份与门槛重新排序；服务位保持锁定。</p>
         <p v-if="paymentStaleWarning" class="setup-warn" role="status">{{ paymentStaleWarning }}</p>
         <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
@@ -859,7 +910,7 @@
         const dockExpanded = ref(window.innerWidth > 700);
         const busy = ref(false), copying = ref(false), shuttingDown = ref(false), shutDown = ref(false), notice = ref(''), error = ref('');
         const overlayUrl = ref(''), previewUrl = ref(''), showPreview = ref(false), loadingPreview = ref(false), previewScale = ref(0.85), previewWidth = ref(540);
-        const announcementDraft = ref(''), announcementFontSizeDraft = ref(22), announcementDirty = ref(false);
+        const announcementDraft = ref(''), announcementFontSizeDraft = ref(22), announcementScrollDraft = ref('auto'), announcementDirty = ref(false);
         const holdTitle = computed(() => s.value.display?.hold_title || '过号保留区');
         const editingHoldTitle = ref(false), holdTitleDraft = ref('');
         const displayDirty = ref(false);
@@ -868,7 +919,9 @@
           overlay_name_font_size: 23,
           overlay_badge_font_size: 14,
           overlay_stats_font_size: 22,
-          overlay_announcement_font_size: 22,
+          overlay_show_stats: true,
+          overlay_show_badge: true,
+          overlay_show_note_prefix: false,
           overlay_ui_scale: 100,
           overlay_visible_count: 12,
           overlay_hold_visible_count: 4,
@@ -908,7 +961,7 @@
         let updateReqSeq = 0;
         let updateUnmounted = false;
         const updateInfo = reactive({
-          current_version: 'v1.1.2',
+          current_version: 'v1.1.5',
           enabled: true,
           ignored_version: '',
           status: 'idle',
@@ -1245,9 +1298,13 @@
             event.returnValue = '';
           }
         }
+        function onWindowMouseUp() {
+          dragArmedCycleId.value = null;
+        }
         onMounted(() => {
           clockTimer = setInterval(() => { nowMs.value = Date.now(); }, 15000);
           window.addEventListener('beforeunload', onBeforeUnload);
+          window.addEventListener('mouseup', onWindowMouseUp);
           loadSetup(true);
           loadUpdateStatus(4);
         });
@@ -1258,6 +1315,7 @@
           if (updateRetryTimer) { clearTimeout(updateRetryTimer); updateRetryTimer = null; }
           stopQrPoll();
           window.removeEventListener('beforeunload', onBeforeUnload);
+          window.removeEventListener('mouseup', onWindowMouseUp);
         });
         function manualGuardText(mg) {
           if (!mg) return '';
@@ -1272,7 +1330,16 @@
           return minutes < 1 ? '已服务不足 1 分钟' : `已服务 ${minutes} 分钟`;
         }
 
-        const noteDrafts = reactive({}), dirtyNotes = reactive({});
+        const noteDrafts = reactive({}), dirtyNotes = reactive({}), rankDrafts = reactive({}), dirtyRanks = reactive({});
+        const dragSource = ref(null), dragOverCycleId = ref(null), dragArmedCycleId = ref(null);
+        const manualOrderCount = computed(() => s.value.main.filter(entry => entry.manual_order != null).length);
+        const minManualOrder = computed(() => {
+          const orders = s.value.main.map(entry => entry.manual_order).filter(v => v != null);
+          return orders.length ? Math.min(...orders) : null;
+        });
+        function isTopManualOrder(entry) {
+          return entry.manual_order != null && minManualOrder.value != null && entry.manual_order <= minManualOrder.value;
+        }
         const add = reactive({ uid: '', nickname: '', note: '', guard_level: 0, amount: '0' });
         const paymentDialog = ref(null), paymentEdit = ref(null);
         const sim = reactive({ uid: '10001', nickname: '测试观众', text: '排队 测试备注', amount: '5',
@@ -1360,7 +1427,9 @@
             overlay_name_font_size: value.display.name_font_size ?? value.display.font_size ?? 23,
             overlay_badge_font_size: value.display.badge_font_size ?? 14,
             overlay_stats_font_size: value.display.stats_font_size ?? 22,
-            overlay_announcement_font_size: value.display.announcement_font_size ?? 22,
+            overlay_show_stats: value.display.show_stats !== false,
+            overlay_show_badge: value.display.show_badge !== false,
+            overlay_show_note_prefix: Boolean(value.display.show_note_prefix),
             overlay_ui_scale: value.display.ui_scale ?? 100,
             overlay_visible_count: value.display.visible_count,
             overlay_hold_visible_count: value.display.hold_visible_count ?? 4,
@@ -1371,6 +1440,7 @@
           if (!announcementDirty.value) {
             announcementDraft.value = value.announcement;
             announcementFontSizeDraft.value = value.display?.announcement_font_size ?? 22;
+            announcementScrollDraft.value = value.display?.announcement_scroll || 'auto';
           }
           if (!rulesDirty.value && value.rules) {
             const r = value.rules;
@@ -1417,6 +1487,13 @@
           for (const id of Object.keys(noteDrafts)) {
             if (!active.has(id)) { delete noteDrafts[id]; delete dirtyNotes[id]; }
           }
+          const mainIds = new Set(value.main.map(entry => String(entry.cycle_id)));
+          value.main.forEach((entry, idx) => {
+            if (!dirtyRanks[entry.cycle_id]) rankDrafts[entry.cycle_id] = idx + 1;
+          });
+          for (const id of Object.keys(rankDrafts)) {
+            if (!mainIds.has(id)) { delete rankDrafts[id]; delete dirtyRanks[id]; }
+          }
           if (paymentEdit.value && !allEntries.some(
             entry => entry.uid === paymentEdit.value.uid && entry.cycle_id === paymentEdit.value.cycle_id
           )) paymentDialog.value?.close();
@@ -1444,6 +1521,98 @@
         function hold(entry) {
           return run('hold', identity(entry));
         }
+        async function moveToRank(entry) {
+          const total = s.value.main.length;
+          const pos = Number(rankDrafts[entry.cycle_id]);
+          if (!Number.isInteger(pos) || pos < 1 || pos > total) {
+            error.value = `目标等待名次需为 1 至 ${total} 的整数`;
+            return false;
+          }
+          const ok = await run('move', {
+            ...identity(entry),
+            target_position: pos,
+            expected_revision: s.value.revision,
+          });
+          if (ok) {
+            delete dirtyRanks[entry.cycle_id];
+            const idx = s.value.main.findIndex(item => item.cycle_id === entry.cycle_id);
+            if (idx >= 0) rankDrafts[entry.cycle_id] = idx + 1;
+            const pinned = manualOrderCount.value;
+            if (pinned > 1) {
+              notice.value = `已调整至等待第 ${pos} 位（已同步锁定前列 ${pinned} 位，可点「取消全部固定」恢复自动排序）`;
+            }
+          }
+          return ok;
+        }
+        function clearManualOrder() {
+          return run('clear_manual_order', { expected_revision: s.value.revision });
+        }
+        function onRowPointerDown(event, entry) {
+          if (disabled.value || searchTerm.value || s.value.main.length <= 1) {
+            dragArmedCycleId.value = null;
+            return;
+          }
+          const target = event?.target;
+          const isHandle = target && typeof target.closest === 'function'
+            ? target.closest('.drag-handle, .position')
+            : null;
+          const blocked = !isHandle && target && typeof target.closest === 'function'
+            ? target.closest('input, textarea, select, button, a, label, .identity, .uid, .note-editor, .row-actions, .muted')
+            : null;
+          dragArmedCycleId.value = blocked ? null : entry.cycle_id;
+        }
+        function onDragStart(event, entry) {
+          if (dragArmedCycleId.value !== entry.cycle_id) {
+            return;
+          }
+          if (disabled.value || searchTerm.value || s.value.main.length <= 1) {
+            event.preventDefault();
+            return;
+          }
+          dragSource.value = { uid: entry.uid, cycle_id: entry.cycle_id, revision: s.value.revision };
+          dragOverCycleId.value = null;
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', String(entry.cycle_id));
+          }
+        }
+        function onDragOver(event, entry) {
+          if (!dragSource.value || dragSource.value.cycle_id === entry.cycle_id) return;
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+          dragOverCycleId.value = entry.cycle_id;
+        }
+        function onDragLeave(event, entry) {
+          if (event?.currentTarget && event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) {
+            return;
+          }
+          if (dragOverCycleId.value === entry.cycle_id) dragOverCycleId.value = null;
+        }
+        async function onDrop(event, targetEntry) {
+          const source = dragSource.value;
+          if (!source) return;
+          event.preventDefault();
+          dragSource.value = null;
+          dragOverCycleId.value = null;
+          dragArmedCycleId.value = null;
+          if (source.cycle_id === targetEntry.cycle_id || searchTerm.value) return;
+          const targetIdx = s.value.main.findIndex(item => item.cycle_id === targetEntry.cycle_id);
+          if (targetIdx < 0) return;
+          const ok = await run('move', {
+            uid: source.uid,
+            cycle_id: source.cycle_id,
+            target_position: targetIdx + 1,
+            expected_revision: source.revision,
+          });
+          if (ok && manualOrderCount.value > 1) {
+            notice.value = `已调整至等待第 ${targetIdx + 1} 位（已同步锁定前列 ${manualOrderCount.value} 位，可点「取消全部固定」恢复自动排序）`;
+          }
+        }
+        function onDragEnd() {
+          dragSource.value = null;
+          dragOverCycleId.value = null;
+          dragArmedCycleId.value = null;
+        }
         async function saveNote(entry) {
           const text = noteDrafts[entry.cycle_id];
           if (await run('note', { ...identity(entry), note: text })) {
@@ -1457,15 +1626,28 @@
           }
         }
         async function saveAnnouncement(text) {
-          const before = announcementDraft.value;
-          const size = Math.max(12, Math.min(60, Math.trunc(Number(announcementFontSizeDraft.value) || 22)));
-          if (await run('announcement', { announcement: text, overlay_announcement_font_size: size })) {
-            const syncedSize = s.value.display?.announcement_font_size ?? size;
-            displayDraft.overlay_announcement_font_size = syncedSize;
-            if (announcementDraft.value === before) {
+          const beforeText = announcementDraft.value;
+          const rawSize = Number(announcementFontSizeDraft.value);
+          const beforeSize = Number.isFinite(rawSize) ? Math.max(12, Math.min(60, Math.trunc(rawSize))) : 22;
+          const beforeScroll = ['auto', 'always', 'off'].includes(announcementScrollDraft.value)
+            ? announcementScrollDraft.value : 'auto';
+          if (await run('announcement', {
+            announcement: text,
+            overlay_announcement_font_size: beforeSize,
+            overlay_announcement_scroll: beforeScroll,
+          })) {
+            const currentSize = Number(announcementFontSizeDraft.value);
+            const normalizedCurSize = Number.isFinite(currentSize)
+              ? Math.max(12, Math.min(60, Math.trunc(currentSize))) : 22;
+            const currentScroll = ['auto', 'always', 'off'].includes(announcementScrollDraft.value)
+              ? announcementScrollDraft.value : 'auto';
+            if (announcementDraft.value === beforeText
+                && normalizedCurSize === beforeSize
+                && currentScroll === beforeScroll) {
               announcementDirty.value = false;
               announcementDraft.value = s.value.announcement;
-              announcementFontSizeDraft.value = syncedSize;
+              announcementFontSizeDraft.value = s.value.display?.announcement_font_size ?? beforeSize;
+              announcementScrollDraft.value = s.value.display?.announcement_scroll || beforeScroll;
             }
           }
         }
@@ -1489,29 +1671,32 @@
         async function applyLayoutPreset(mode) {
           const presets = {
             compact: { overlay_ui_scale: 72, overlay_font_size: 16, overlay_name_font_size: 18,
-              overlay_badge_font_size: 11, overlay_stats_font_size: 14, overlay_announcement_font_size: 16,
+              overlay_badge_font_size: 11, overlay_stats_font_size: 14,
               overlay_visible_count: 6, overlay_hold_visible_count: 3 },
             standard: { overlay_ui_scale: 100, overlay_font_size: 22, overlay_name_font_size: 23,
-              overlay_badge_font_size: 14, overlay_stats_font_size: 20, overlay_announcement_font_size: 22,
+              overlay_badge_font_size: 14, overlay_stats_font_size: 20,
               overlay_visible_count: 10, overlay_hold_visible_count: 4 },
             large: { overlay_ui_scale: 112, overlay_font_size: 28, overlay_name_font_size: 30,
-              overlay_badge_font_size: 18, overlay_stats_font_size: 25, overlay_announcement_font_size: 28,
+              overlay_badge_font_size: 18, overlay_stats_font_size: 25,
               overlay_visible_count: 8, overlay_hold_visible_count: 4 },
           };
+          const annSizes = { compact: 16, standard: 22, large: 28 };
           const chosen = presets[mode];
           if (!chosen) return;
           if (mode === 'compact') previewWidth.value = 380;
           else if (mode === 'standard') previewWidth.value = 540;
           else previewWidth.value = 720;
           Object.assign(displayDraft, chosen);
-          announcementFontSizeDraft.value = chosen.overlay_announcement_font_size;
+          announcementFontSizeDraft.value = annSizes[mode];
           displayDirty.value = true;
-          await saveDisplay();
+          await saveDisplay({ overlay_announcement_font_size: annSizes[mode] });
         }
-        async function saveDisplay() {
-          const draft = { ...displayDraft };
+        async function saveDisplay(extra = {}) {
+          const patch = (extra && Object.getPrototypeOf(extra) === Object.prototype) ? extra : {};
+          const sentSnap = JSON.stringify({ ...displayDraft });
+          const draft = { ...displayDraft, ...patch };
           const ok = await run('display', draft);
-          if (ok && JSON.stringify(draft) === JSON.stringify(displayDraft)) displayDirty.value = false;
+          if (ok && sentSnap === JSON.stringify({ ...displayDraft })) displayDirty.value = false;
           return ok;
         }
         async function selectTheme(themeId) {
@@ -1566,7 +1751,8 @@
           error.value = '';
           const gl = entry.tier === 'captain' ? (entry.guard_level || 3) : 0;
           paymentEdit.value = { ...identity(entry), nickname: entry.nickname,
-            guard_level: gl, amount: entry.raw_amount, expected_updated_at: entry.updated_at };
+            guard_level: gl, amount: entry.raw_amount, expected_updated_at: entry.updated_at,
+            has_gift_priority: Boolean(entry.gift_priority_hit), clear_gift_priority: false };
           await nextTick();
           paymentDialog.value.showModal();
         }
@@ -1574,9 +1760,13 @@
           if (!paymentEdit.value) return;
           const draft = paymentEdit.value;
           const gl = Number(draft.guard_level) || 0;
-          if (await run('set_payment', { uid: draft.uid, cycle_id: draft.cycle_id,
+          const payload = { uid: draft.uid, cycle_id: draft.cycle_id,
             captain: gl > 0, guard_level: gl, amount: String(draft.amount),
-            expected_updated_at: draft.expected_updated_at })) paymentDialog.value.close();
+            expected_updated_at: draft.expected_updated_at };
+          if (draft.has_gift_priority) {
+            payload.clear_gift_priority = Boolean(draft.clear_gift_priority);
+          }
+          if (await run('set_payment', payload)) paymentDialog.value.close();
         }
         function simulate(kind) {
           const gl = Number(sim.guard_level) || 0;
@@ -1631,19 +1821,20 @@
         return { s, connected: queue.connected, httpAvailable: queue.httpAvailable, ready: queue.ready, connectionError: queue.error,
           themes, themeName, adapterStatusClass, adapterStatusText,
           actionName: action => ({add:'添加用户',next:'完成并下一位',delete:'删除用户',
-            clear_main:'清空主队列',clear_hold:'清空保留队列',hold:'移入保留',restore:'恢复优先',
-            top:'手动置顶',note:'修改备注',set_payment:'修改身份金额',accepting:'接收开关',
+            clear_main:'清空主队列',clear_hold:'清空保留队列',clear_manual_order:'取消全部固定顺位',hold:'移入保留',restore:'恢复优先',
+            top:'手动置顶',untop:'取消置顶/固定',move:'调整排队名次',note:'修改备注',set_payment:'修改身份金额',accepting:'接收开关',
             queue_requirement:'修改排队条件',rules:'修改排队与插队规则',announcement:'滚动说明',hold_title:'修改保留区名称',display:'展示设置',
             'mod:next':'房管弹幕：下一位','mod:pause':'房管弹幕：暂停排队','mod:resume':'房管弹幕：恢复排队',
             'mod:hold':'房管弹幕：移入保留','mod:restore':'房管弹幕：恢复优先','mod:top':'房管弹幕：手动置顶',
             'mod:delete':'房管弹幕：移除'}[action] || '管理操作'),
           busy, copying, shuttingDown, shutDown, notice, error, disabled, dockExpanded, overlayUrl, previewUrl, showPreview, loadingPreview, previewScale, previewWidth,
-          togglePreview, selectTheme, onMasterFontInput, applyLayoutPreset, shutdownServer, announcementDraft, announcementFontSizeDraft, announcementDirty,
+          togglePreview, selectTheme, onMasterFontInput, applyLayoutPreset, shutdownServer, announcementDraft, announcementFontSizeDraft, announcementScrollDraft, announcementDirty,
           holdTitle, editingHoldTitle, holdTitleDraft, startEditHoldTitle, saveHoldTitle,
           displayDraft, displayDirty, saveDisplay,
           rulesDraft, rulesDirty, onToggleMedal, saveRules,
           searchQuery, searchTerm, filteredMain, filteredHold, speedZeroHiddenWarning, servingDuration, manualGuardText,
-          noteDrafts, dirtyNotes, add, sim, identity, run, changeQueueRequirement, hold, saveNote, saveAnnouncement,
+          noteDrafts, dirtyNotes, rankDrafts, dirtyRanks, dragSource, dragOverCycleId, dragArmedCycleId, manualOrderCount, isTopManualOrder, clearManualOrder, moveToRank, onRowPointerDown, onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd,
+          add, sim, identity, run, changeQueueRequirement, hold, saveNote, saveAnnouncement,
           paymentDialog, paymentEdit, paymentStaleWarning, openPayment, savePayment,
           setupDialog, setupState, setupForm, setupSaving, setupError, setupModeSwitchWarning,
           isLegacyMismatchUid, mismatchedTargetCount, mismatchedTargetDetail,

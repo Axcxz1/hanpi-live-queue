@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS app_state (
     overlay_badge_font_size INTEGER NOT NULL DEFAULT 14 CHECK (overlay_badge_font_size BETWEEN 10 AND 40),
     overlay_stats_font_size INTEGER NOT NULL DEFAULT 22 CHECK (overlay_stats_font_size BETWEEN 12 AND 48),
     overlay_announcement_font_size INTEGER NOT NULL DEFAULT 22 CHECK (overlay_announcement_font_size BETWEEN 12 AND 60),
+    overlay_announcement_scroll TEXT NOT NULL DEFAULT 'auto' CHECK (overlay_announcement_scroll IN ('auto', 'always', 'off')),
+    overlay_show_stats INTEGER NOT NULL DEFAULT 1 CHECK (overlay_show_stats IN (0, 1)),
+    overlay_show_badge INTEGER NOT NULL DEFAULT 1 CHECK (overlay_show_badge IN (0, 1)),
+    overlay_show_note_prefix INTEGER NOT NULL DEFAULT 0 CHECK (overlay_show_note_prefix IN (0, 1)),
     overlay_ui_scale INTEGER NOT NULL DEFAULT 100 CHECK (overlay_ui_scale BETWEEN 50 AND 150),
     overlay_visible_count INTEGER NOT NULL DEFAULT 12 CHECK (overlay_visible_count BETWEEN 1 AND 50),
     overlay_hold_visible_count INTEGER NOT NULL DEFAULT 4 CHECK (overlay_hold_visible_count BETWEEN 1 AND 50),
@@ -51,6 +55,7 @@ CREATE TABLE IF NOT EXISTS queue_entries (
     raw_amount_milli INTEGER NOT NULL DEFAULT 0
         CHECK (typeof(raw_amount_milli) = 'integer' AND raw_amount_milli >= 0),
     gift_priority_hit INTEGER NOT NULL DEFAULT 0 CHECK (gift_priority_hit IN (0, 1)),
+    preserved_gift INTEGER NOT NULL DEFAULT 0 CHECK (preserved_gift IN (0, 1)),
     location TEXT NOT NULL CHECK (location IN ('main', 'serving', 'hold')),
     enqueued_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -60,6 +65,7 @@ CREATE TABLE IF NOT EXISTS queue_entries (
     restored_at INTEGER,
     restore_seq INTEGER,
     manual_top_seq INTEGER,
+    manual_order INTEGER,
     CHECK (
         (location = 'hold' AND hold_at IS NOT NULL AND hold_seq IS NOT NULL)
         OR (location <> 'hold' AND hold_at IS NULL AND hold_seq IS NULL)
@@ -67,7 +73,7 @@ CREATE TABLE IF NOT EXISTS queue_entries (
     CHECK ((restored_at IS NULL AND restore_seq IS NULL)
         OR (restored_at IS NOT NULL AND restore_seq IS NOT NULL)),
     CHECK (location = 'main' OR
-        (restored_at IS NULL AND restore_seq IS NULL AND manual_top_seq IS NULL)),
+        (restored_at IS NULL AND restore_seq IS NULL AND manual_top_seq IS NULL AND manual_order IS NULL)),
     CHECK (restore_seq IS NULL OR manual_top_seq IS NULL)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_single_serving

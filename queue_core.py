@@ -156,6 +156,10 @@ class QueueCore:
                     ("overlay_badge_font_size", "INTEGER NOT NULL DEFAULT 14"),
                     ("overlay_stats_font_size", "INTEGER NOT NULL DEFAULT 22"),
                     ("overlay_announcement_font_size", "INTEGER NOT NULL DEFAULT 22"),
+                    ("overlay_announcement_scroll", "TEXT NOT NULL DEFAULT 'auto'"),
+                    ("overlay_show_stats", "INTEGER NOT NULL DEFAULT 1"),
+                    ("overlay_show_badge", "INTEGER NOT NULL DEFAULT 1"),
+                    ("overlay_show_note_prefix", "INTEGER NOT NULL DEFAULT 0"),
                     ("overlay_ui_scale", "INTEGER NOT NULL DEFAULT 100"),
                     ("overlay_visible_count", f"INTEGER NOT NULL DEFAULT {min(50, self.main_limit)}"),
                     ("overlay_hold_visible_count", "INTEGER NOT NULL DEFAULT 4"),
@@ -201,10 +205,29 @@ class QueueCore:
                     UPDATE queue_entries SET served_at = updated_at
                     WHERE location = 'serving' AND served_at IS NULL
                 """)
+                if "manual_order" not in entry_columns:
+                    self.db.execute("ALTER TABLE queue_entries ADD COLUMN manual_order INTEGER")
+                self.db.execute("""
+                    UPDATE queue_entries SET manual_order = NULL
+                    WHERE location <> 'main' AND manual_order IS NOT NULL
+                """)
+                if "preserved_gift" not in entry_columns:
+                    self.db.execute(
+                        "ALTER TABLE queue_entries ADD COLUMN preserved_gift INTEGER NOT NULL DEFAULT 0"
+                    )
+                    self.db.execute(
+                        "UPDATE queue_entries SET preserved_gift=1 "
+                        "WHERE location='main' AND restored_at IS NOT NULL AND tier='gift'"
+                    )
                 qe_sql_row = self.db.execute(
                     "SELECT sql FROM sqlite_master WHERE type='table' AND name='queue_entries'"
                 ).fetchone()
-                if qe_sql_row and "tier IN ('captain', 'gift')" in (qe_sql_row["sql"] or ""):
+                qe_sql = (qe_sql_row["sql"] or "") if qe_sql_row else ""
+                if qe_sql and (
+                    "tier IN ('captain', 'gift')" in qe_sql
+                    or "manual_order IS NULL" not in qe_sql
+                    or "preserved_gift" not in qe_sql
+                ):
                     self._migrate_queue_entries_hold_check()
                 pending_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(pending_payments)")}
                 if "guard_level_pending" not in pending_columns:
@@ -271,9 +294,18 @@ class QueueCore:
         """升级旧库 queue_entries 表结构：移除 hold 行必须为付费身份的静态 CHECK，改由 allow_free_hold 控制。"""
         cols = (
             "id, uid, nickname, note, tier, guard_level, raw_amount_milli, "
-            "gift_priority_hit, location, enqueued_at, updated_at, served_at, "
-            "hold_at, hold_seq, restored_at, restore_seq, manual_top_seq"
+            "gift_priority_hit, preserved_gift, location, enqueued_at, updated_at, served_at, "
+            "hold_at, hold_seq, restored_at, restore_seq, manual_top_seq, manual_order"
         )
+        has_seq_table = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+        ).fetchone() is not None
+        old_seq = 0
+        if has_seq_table:
+            seq_row = self.db.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='queue_entries'"
+            ).fetchone()
+            old_seq = int(seq_row["seq"]) if seq_row and seq_row["seq"] is not None else 0
         self.db.execute("ALTER TABLE queue_entries RENAME TO _queue_entries_old")
         self.db.execute("""
             CREATE TABLE queue_entries (
@@ -286,6 +318,7 @@ class QueueCore:
                 raw_amount_milli INTEGER NOT NULL DEFAULT 0
                     CHECK (typeof(raw_amount_milli) = 'integer' AND raw_amount_milli >= 0),
                 gift_priority_hit INTEGER NOT NULL DEFAULT 0 CHECK (gift_priority_hit IN (0, 1)),
+                preserved_gift INTEGER NOT NULL DEFAULT 0 CHECK (preserved_gift IN (0, 1)),
                 location TEXT NOT NULL CHECK (location IN ('main', 'serving', 'hold')),
                 enqueued_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
@@ -295,6 +328,7 @@ class QueueCore:
                 restored_at INTEGER,
                 restore_seq INTEGER,
                 manual_top_seq INTEGER,
+                manual_order INTEGER,
                 CHECK (
                     (location = 'hold' AND hold_at IS NOT NULL AND hold_seq IS NOT NULL)
                     OR (location <> 'hold' AND hold_at IS NULL AND hold_seq IS NULL)
@@ -302,12 +336,28 @@ class QueueCore:
                 CHECK ((restored_at IS NULL AND restore_seq IS NULL)
                     OR (restored_at IS NOT NULL AND restore_seq IS NOT NULL)),
                 CHECK (location = 'main' OR
-                    (restored_at IS NULL AND restore_seq IS NULL AND manual_top_seq IS NULL)),
+                    (restored_at IS NULL AND restore_seq IS NULL AND manual_top_seq IS NULL AND manual_order IS NULL)),
                 CHECK (restore_seq IS NULL OR manual_top_seq IS NULL)
             )
         """)
         self.db.execute(f"INSERT INTO queue_entries ({cols}) SELECT {cols} FROM _queue_entries_old")
         self.db.execute("DROP TABLE _queue_entries_old")
+        if has_seq_table and old_seq > 0:
+            cur_seq_row = self.db.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='queue_entries'"
+            ).fetchone()
+            cur_seq = int(cur_seq_row["seq"]) if cur_seq_row and cur_seq_row["seq"] is not None else 0
+            target_seq = max(old_seq, cur_seq)
+            if cur_seq_row is None:
+                self.db.execute(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('queue_entries', ?)",
+                    (target_seq,),
+                )
+            elif target_seq > cur_seq:
+                self.db.execute(
+                    "UPDATE sqlite_sequence SET seq=? WHERE name='queue_entries'",
+                    (target_seq,),
+                )
         self.db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_single_serving "
             "ON queue_entries(location) WHERE location = 'serving'"
@@ -613,12 +663,13 @@ class QueueCore:
         return amount if (threshold > 0 and amount > 0 and amount >= threshold) else 0
 
     def _recompute_gift_tiers(self, state=None):
-        """按当前礼物规则重算非保留区非舰长队列条目的 tier（保留历史 hold 与指定礼物）。"""
+        """按当前礼物规则重算非保留区非舰长队列条目的 tier（仅保留从保留区恢复时已持有的礼物身份，并允许恢复后的普通用户在新门槛下升级）。"""
         st = self._state() if state is None else state
         threshold = self._current_threshold(st)
         self.db.execute("""
             UPDATE queue_entries SET tier =
-                CASE WHEN gift_priority_hit = 1
+                CASE WHEN preserved_gift = 1
+                          OR gift_priority_hit = 1
                           OR (? = 1 AND ? = 1 AND ? > 0 AND raw_amount_milli > 0 AND raw_amount_milli >= ?)
                      THEN 'gift' ELSE 'free' END
             WHERE location <> 'hold' AND tier <> 'captain'
@@ -630,10 +681,13 @@ class QueueCore:
         ))
 
     def _sort_key(self, entry, state=None):
+        manual_order = entry.get("manual_order") if isinstance(entry, dict) else entry["manual_order"]
+        if manual_order is not None:
+            return (0, manual_order)
         if entry["restore_seq"] is not None:
-            return (0, entry["restore_seq"])
+            return (1, entry["restore_seq"])
         if entry["manual_top_seq"] is not None:
-            return (1, -entry["manual_top_seq"])
+            return (2, -entry["manual_top_seq"])
         st = self._state() if state is None else state
         guard_on = bool(st["guard_priority_enabled"])
         gift_on = bool(st["gift_priority_enabled"])
@@ -648,17 +702,17 @@ class QueueCore:
         gl = entry["guard_level"] if entry["guard_level"] in (1, 2, 3) else 3
         if guard_on and gift_on and order == "gift_first":
             if is_active_gift:
-                return (2, -eff, entry["enqueued_at"], entry["id"])
+                return (3, -eff, entry["enqueued_at"], entry["id"])
             if is_guard:
-                return (2 + gl, -eff, entry["enqueued_at"], entry["id"])
+                return (3 + gl, -eff, entry["enqueued_at"], entry["id"])
             if is_gift_tier:
-                return (5.5, -eff, entry["enqueued_at"], entry["id"])
-            return (6, 0, entry["enqueued_at"], entry["id"])
+                return (6.5, -eff, entry["enqueued_at"], entry["id"])
+            return (7, 0, entry["enqueued_at"], entry["id"])
         if guard_on and is_guard:
-            return (1 + gl, -eff, entry["enqueued_at"], entry["id"])
+            return (2 + gl, -eff, entry["enqueued_at"], entry["id"])
         if is_gift_tier:
-            return (5, -eff, entry["enqueued_at"], entry["id"])
-        return (6, 0, entry["enqueued_at"], entry["id"])
+            return (6, -eff, entry["enqueued_at"], entry["id"])
+        return (7, 0, entry["enqueued_at"], entry["id"])
 
     def _insert(self, uid: str, nickname: str, note: str = "", captain: bool = False,
                 amount_milli: int = 0, guard_level: int = 0):
@@ -828,7 +882,7 @@ class QueueCore:
             now, _ = self._tick()
             self.db.execute("""
                 UPDATE queue_entries SET location='serving',served_at=?,restored_at=NULL,
-                    restore_seq=NULL,manual_top_seq=NULL,updated_at=? WHERE id=?
+                    restore_seq=NULL,manual_top_seq=NULL,manual_order=NULL,updated_at=? WHERE id=?
             """, (now, now, head["id"]))
             return True
         return False
@@ -852,11 +906,44 @@ class QueueCore:
         elif kind == "top":
             if entry["location"] != "main":
                 raise QueueError("只能置顶等待用户")
-            if entry["restore_seq"] is not None:
+            if entry["restore_seq"] is not None and entry["manual_order"] is None:
                 raise QueueError("该用户已在恢复优先区，保留恢复顺序")
+            if entry["manual_order"] is not None:
+                min_row = self.db.execute(
+                    "SELECT MIN(manual_order) AS min_order FROM queue_entries "
+                    "WHERE location='main' AND manual_order IS NOT NULL"
+                ).fetchone()
+                min_order = min_row["min_order"] if min_row else None
+                if min_order is not None and entry["manual_order"] <= min_order:
+                    raise QueueError("该用户已在固定顺位首位，无需重复置顶")
+                st = self._state()
+                main_rows = sorted(
+                    self.db.execute("SELECT * FROM queue_entries WHERE location='main'").fetchall(),
+                    key=lambda r: self._sort_key(r, st),
+                )
+                pinned = [
+                    r for r in main_rows
+                    if r["manual_order"] is not None and r["id"] != entry["id"]
+                ]
+                for rank, row in enumerate([entry, *pinned], start=1):
+                    if row["manual_order"] != rank or row["id"] == entry["id"]:
+                        self.db.execute(
+                            "UPDATE queue_entries SET manual_order=?,updated_at=? WHERE id=?",
+                            (rank, now, row["id"]),
+                        )
+                return
             self.db.execute(
                 "UPDATE queue_entries SET manual_top_seq=?,updated_at=? WHERE id=?",
                 (seq, now, entry["id"]),
+            )
+        elif kind == "untop":
+            if entry["location"] != "main":
+                raise QueueError("只能取消等待中用户的置顶或固定")
+            if entry["manual_order"] is None and entry["manual_top_seq"] is None:
+                raise QueueError("该用户当前未手动置顶或固定顺序")
+            self.db.execute(
+                "UPDATE queue_entries SET manual_order=NULL,manual_top_seq=NULL,updated_at=? WHERE id=?",
+                (now, entry["id"]),
             )
         elif kind == "hold":
             st = self._state()
@@ -866,7 +953,7 @@ class QueueCore:
                 raise QueueError("只能将服务或等待中的付费用户移入保留区")
             self.db.execute("""
                 UPDATE queue_entries SET location='hold',served_at=NULL,hold_at=?,hold_seq=?,
-                    restored_at=NULL,restore_seq=NULL,manual_top_seq=NULL,updated_at=?
+                    restored_at=NULL,restore_seq=NULL,manual_top_seq=NULL,manual_order=NULL,preserved_gift=0,updated_at=?
                 WHERE id=?
             """, (now, seq, now, entry["id"]))
             if entry["location"] == "serving":
@@ -876,8 +963,8 @@ class QueueCore:
                 raise QueueError("该用户不在保留区")
             self.db.execute("""
                 UPDATE queue_entries SET location='main',hold_at=NULL,hold_seq=NULL,
-                    restored_at=?,restore_seq=?,manual_top_seq=NULL,updated_at=? WHERE id=?
-            """, (now, seq, now, entry["id"]))
+                    restored_at=?,restore_seq=?,manual_top_seq=NULL,preserved_gift=?,updated_at=? WHERE id=?
+            """, (now, seq, int(entry["tier"] == "gift"), now, entry["id"]))
         else:
             raise QueueError("未知管理操作", 422)
 
@@ -1037,16 +1124,34 @@ class QueueCore:
             if theme not in ("starlight", "glass", "cyber", "gold"):
                 raise QueueError("overlay_theme 必须是有效的主题名称", 422)
             values["overlay_theme"] = theme
+            scroll_mode = action.get("overlay_announcement_scroll")
+            if scroll_mode is None:
+                scroll_mode = state["overlay_announcement_scroll"]
+            if scroll_mode not in ("auto", "always", "off"):
+                raise QueueError("overlay_announcement_scroll 只能为 auto、always 或 off", 422)
+            values["overlay_announcement_scroll"] = scroll_mode
+            for bool_name in ("overlay_show_stats", "overlay_show_badge", "overlay_show_note_prefix"):
+                bval = action.get(bool_name)
+                if bval is None:
+                    values[bool_name] = state[bool_name]
+                elif type(bval) is not bool:
+                    raise QueueError(f"{bool_name} 必须为布尔值", 422)
+                else:
+                    values[bool_name] = int(bval)
             changed = any(state[name] != val for name, val in values.items())
             if changed:
                 self.db.execute("""UPDATE app_state SET overlay_font_size=?,
                     overlay_name_font_size=?, overlay_badge_font_size=?, overlay_stats_font_size=?,
-                    overlay_announcement_font_size=?, overlay_ui_scale=?,
+                    overlay_announcement_font_size=?, overlay_announcement_scroll=?,
+                    overlay_show_stats=?, overlay_show_badge=?, overlay_show_note_prefix=?,
+                    overlay_ui_scale=?,
                     overlay_visible_count=?,overlay_hold_visible_count=?,overlay_scroll_speed=?,
                     overlay_theme=?,overlay_opacity=? WHERE id=1""",
                     (values["overlay_font_size"], values["overlay_name_font_size"],
                      values["overlay_badge_font_size"], values["overlay_stats_font_size"],
-                     values["overlay_announcement_font_size"], values["overlay_ui_scale"],
+                     values["overlay_announcement_font_size"], values["overlay_announcement_scroll"],
+                     values["overlay_show_stats"], values["overlay_show_badge"],
+                     values["overlay_show_note_prefix"], values["overlay_ui_scale"],
                      values["overlay_visible_count"],
                      values["overlay_hold_visible_count"], values["overlay_scroll_speed"],
                      values["overlay_theme"], values["overlay_opacity"]))
@@ -1064,11 +1169,21 @@ class QueueCore:
                 ann_size = state["overlay_announcement_font_size"]
             elif type(ann_size) is not int or not 12 <= ann_size <= 60:
                 raise QueueError("overlay_announcement_font_size 必须为 12 至 60 的整数", 422)
-            changed = (text != state["announcement"]) or (ann_size != state["overlay_announcement_font_size"])
+            ann_scroll = action.get("overlay_announcement_scroll")
+            if ann_scroll is None:
+                ann_scroll = state["overlay_announcement_scroll"]
+            elif ann_scroll not in ("auto", "always", "off"):
+                raise QueueError("overlay_announcement_scroll 只能为 auto、always 或 off", 422)
+            changed = (
+                text != state["announcement"]
+                or ann_size != state["overlay_announcement_font_size"]
+                or ann_scroll != state["overlay_announcement_scroll"]
+            )
             if changed:
                 self.db.execute(
-                    "UPDATE app_state SET announcement=?, overlay_announcement_font_size=? WHERE id=1",
-                    (text, ann_size),
+                    "UPDATE app_state SET announcement=?, overlay_announcement_font_size=?, "
+                    "overlay_announcement_scroll=? WHERE id=1",
+                    (text, ann_size, ann_scroll),
                 )
             return changed
         if kind == "hold_title":
@@ -1199,6 +1314,15 @@ class QueueCore:
                 raise QueueError("队列已变化，请再次点击清空")
             condition = "location='hold'" if kind == "clear_hold" else "location<>'hold'"
             return self.db.execute(f"DELETE FROM queue_entries WHERE {condition}").rowcount > 0
+        if kind == "clear_manual_order":
+            if action.get("expected_revision") != self._state()["revision"]:
+                raise QueueError("队列已变化，请确认最新顺序后再操作", 409)
+            now, _ = self._tick()
+            return self.db.execute(
+                "UPDATE queue_entries SET manual_order=NULL,updated_at=? "
+                "WHERE location='main' AND manual_order IS NOT NULL",
+                (now,),
+            ).rowcount > 0
         if kind == "next":
             current = self.db.execute(
                 "SELECT * FROM queue_entries WHERE location='serving'"
@@ -1215,27 +1339,38 @@ class QueueCore:
                 raise QueueError("该用户在您编辑期间有新付款或身份变动，请关闭窗口重新核对后再保存", 409)
             gl = self._resolve_action_guard(action)
             st = self._state()
+            clear_gp_opt = action.get("clear_gift_priority")
+            if clear_gp_opt is True:
+                next_gift_hit = 0
+            elif clear_gp_opt is False:
+                next_gift_hit = int(bool(entry["gift_priority_hit"]))
+            else:
+                next_gift_hit = 0 if (gl == 0 and amount == 0) else int(bool(entry["gift_priority_hit"]))
             keep_hold_gift = (
                 entry["location"] == "hold"
                 and entry["tier"] == "gift"
+                and amount > 0
                 and amount >= self._current_threshold(st)
             )
             tier = "captain" if gl > 0 else (
-                "gift" if (entry["gift_priority_hit"] or self._is_amount_priority_hit(st, amount) or keep_hold_gift)
+                "gift" if (next_gift_hit or self._is_amount_priority_hit(st, amount) or keep_hold_gift)
                 else "free"
             )
             if entry["location"] == "hold" and tier == "free" and not st["allow_free_hold"]:
                 raise QueueError("保留区用户必须保持舰长或达标付费身份")
             identity_changed = (gl != entry["guard_level"])
             if (tier == entry["tier"] and not identity_changed
-                    and amount == entry["raw_amount_milli"]):
+                    and amount == entry["raw_amount_milli"]
+                    and next_gift_hit == int(bool(entry["gift_priority_hit"]))):
                 return False
             now, _ = self._tick()
             if identity_changed:
                 self._set_manual_guard(entry["uid"], gl, now)
             self.db.execute("""
-                UPDATE queue_entries SET tier=?,guard_level=?,raw_amount_milli=?,updated_at=? WHERE id=?
-            """, (tier, gl, amount, now, entry["id"]))
+                UPDATE queue_entries
+                SET tier=?,guard_level=?,raw_amount_milli=?,gift_priority_hit=?,preserved_gift=0,updated_at=?
+                WHERE id=?
+            """, (tier, gl, amount, next_gift_hit, now, entry["id"]))
             return True
         if kind == "note":
             note = self._note(action["note"])
@@ -1244,6 +1379,39 @@ class QueueCore:
             now, _ = self._tick()
             self.db.execute("UPDATE queue_entries SET note=?,updated_at=? WHERE id=?",
                             (note, now, entry["id"]))
+            return True
+        if kind == "move":
+            if entry["location"] != "main":
+                raise QueueError("只能调整等待主队列中的用户位置")
+            target_pos = action.get("target_position")
+            if type(target_pos) is not int or target_pos < 1:
+                raise QueueError("目标名次必须为大于等于 1 的整数", 422)
+            st = self._state()
+            if action.get("expected_revision") != st["revision"]:
+                raise QueueError("队列已变化，请确认最新顺序后再调整", 409)
+            main_rows = sorted(
+                self.db.execute("SELECT * FROM queue_entries WHERE location='main'").fetchall(),
+                key=lambda r: self._sort_key(r, st),
+            )
+            if target_pos > len(main_rows):
+                raise QueueError(f"目标名次必须在 1 至 {len(main_rows)} 之间", 422)
+            old_pos = next((idx + 1 for idx, r in enumerate(main_rows) if r["id"] == entry["id"]), None)
+            if old_pos == target_pos:
+                return False
+            reordered = [r for r in main_rows if r["id"] != entry["id"]]
+            reordered.insert(target_pos - 1, entry)
+            pinned_end = max(
+                (idx + 1 for idx, r in enumerate(reordered) if r["manual_order"] is not None),
+                default=0,
+            )
+            prefix_len = max(target_pos, pinned_end)
+            now, _ = self._tick()
+            for rank, row in enumerate(reordered[:prefix_len], start=1):
+                if row["manual_order"] != rank or row["id"] == entry["id"]:
+                    self.db.execute(
+                        "UPDATE queue_entries SET manual_order=?,updated_at=? WHERE id=?",
+                        (rank, now, row["id"]),
+                    )
             return True
         self._apply_entry_op(kind, entry)
         return True
@@ -1262,7 +1430,9 @@ class QueueCore:
                 "dm_control_enabled", "dm_control_uids",
                 "announcement", "hold_title",
                 "overlay_font_size", "overlay_name_font_size", "overlay_badge_font_size",
-                "overlay_stats_font_size", "overlay_announcement_font_size", "overlay_ui_scale",
+                "overlay_stats_font_size", "overlay_announcement_font_size",
+                "overlay_announcement_scroll", "overlay_show_stats",
+                "overlay_show_badge", "overlay_show_note_prefix", "overlay_ui_scale",
                 "overlay_visible_count", "overlay_hold_visible_count",
                 "overlay_scroll_speed", "overlay_theme", "overlay_opacity")},
         }
@@ -1279,7 +1449,8 @@ class QueueCore:
         changes["pending_guard"] = {uid: after["pending_payments"].get(uid) for uid in uids}
         changes["uid_versions"] = self._uid_versions(uids)
         changes["action"] = action
-        changes["threshold"] = self.threshold
+        changes["threshold"] = self._current_threshold()
+        changes["threshold_scope"] = "runtime"
         self.db.execute("INSERT OR REPLACE INTO undo_action VALUES (1,?)",
                         (json.dumps(changes, ensure_ascii=False),))
 
@@ -1344,14 +1515,20 @@ class QueueCore:
         if record["queue_entries"]:
             recorded_threshold = record.get("threshold")
             if recorded_threshold is not None:
-                if recorded_threshold != self.threshold:
+                expected_base = (
+                    self._current_threshold()
+                    if record.get("threshold_scope") == "runtime"
+                    else self.threshold
+                )
+                if recorded_threshold != expected_base:
                     return "礼物门槛已变更，无法安全撤销"
             else:
+                cur_threshold = self._current_threshold()
                 for before, _ in record["queue_entries"].values():
                     if (before is not None and before.get("location") != "hold"
                             and before.get("tier") != "captain"):
                         expected_tier = (
-                            "gift" if before["raw_amount_milli"] >= self.threshold else "free"
+                            "gift" if before["raw_amount_milli"] >= cur_threshold else "free"
                         )
                         if before.get("tier") != expected_tier:
                             return "礼物门槛已变更，无法安全撤销"
@@ -1363,7 +1540,26 @@ class QueueCore:
         if record["queue_entries"]:
             current_entries = self._rows_by_uids("queue_entries", record["queue_entries"].keys())
             for uid, (_, expected) in record["queue_entries"].items():
-                if current_entries.get(uid) != expected:
+                cur = current_entries.get(uid)
+                if isinstance(cur, dict) and isinstance(expected, dict):
+                    # 兼容旧库升级新增的默认 NULL/0 列（含 v1.1.4 恢复历史礼物行迁移回填的 preserved_gift=1），
+                    # 避免 v1.1.4 已有的有效撤销记录在升级后被误判失效。
+                    expected_restored_gift = (
+                        expected.get("location") == "main"
+                        and expected.get("restored_at") is not None
+                        and expected.get("tier") == "gift"
+                    )
+                    cur = {
+                        k: v for k, v in cur.items()
+                        if k in expected or not (
+                            (
+                                k in ("guard_level", "gift_priority_hit", "served_at", "manual_order", "preserved_gift")
+                                and v in (None, 0)
+                            )
+                            or (k == "preserved_gift" and v == 1 and expected_restored_gift)
+                        )
+                    }
+                if cur != expected:
                     return "相关用户或设置已有后续变化，无法安全撤销"
         recorded_versions = record.get("uid_versions") or {}
         if recorded_versions:
@@ -1418,11 +1614,28 @@ class QueueCore:
                 self.db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
             for before, _ in table_changes.values():
                 if before is not None:
-                    columns = list(before)
-                    self.db.execute(f"INSERT INTO {table} ({','.join(columns)}) "
-                                    f"VALUES ({','.join('?' for _ in columns)})", tuple(before.values()))
+                    row_to_insert = dict(before)
+                    if (
+                        table == "queue_entries"
+                        and "preserved_gift" not in row_to_insert
+                        and row_to_insert.get("location") == "main"
+                        and row_to_insert.get("restored_at") is not None
+                        and row_to_insert.get("tier") == "gift"
+                    ):
+                        row_to_insert["preserved_gift"] = 1
+                    columns = list(row_to_insert)
+                    self.db.execute(
+                        f"INSERT INTO {table} ({','.join(columns)}) "
+                        f"VALUES ({','.join('?' for _ in columns)})",
+                        tuple(row_to_insert.values()),
+                    )
         for key, (before, _) in record["state"].items():
             self.db.execute(f"UPDATE app_state SET {key}=? WHERE id=1", (before,))
+        if any(key in record["state"] for key in (
+            "guard_priority_enabled", "gift_priority_enabled", "gift_amount_enabled",
+            "min_gift_price_milli", "gift_name_enabled", "priority_gift_names", "blind_box_mode",
+        )):
+            self._recompute_gift_tiers()
         self.db.execute("DELETE FROM undo_action WHERE id=1")
         return True
 
@@ -1515,6 +1728,10 @@ class QueueCore:
                         "badge_font_size": state["overlay_badge_font_size"],
                         "stats_font_size": state["overlay_stats_font_size"],
                         "announcement_font_size": state["overlay_announcement_font_size"],
+                        "announcement_scroll": state["overlay_announcement_scroll"],
+                        "show_stats": bool(state["overlay_show_stats"]),
+                        "show_badge": bool(state["overlay_show_badge"]),
+                        "show_note_prefix": bool(state["overlay_show_note_prefix"]),
                         "ui_scale": state["overlay_ui_scale"],
                         "visible_count": state["overlay_visible_count"],
                         "hold_visible_count": state["overlay_hold_visible_count"],

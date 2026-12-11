@@ -2585,3 +2585,659 @@ async def test_unexpected_adapter_task_crash_marks_adapter_status_error(tmp_path
         assert "B站内部致命异常" in snap["adapter_status"]["detail"]
     finally:
         await core.close()
+
+
+@pytest.mark.asyncio
+async def test_move_rank_untop_and_undo_with_guards_and_restores(core):
+    await core.handle_event(event("g1", "guard", guard_level=1, paid=True, amount_milli=1998000))
+    await core.handle_event(event("r1", "gift", paid=True, amount_milli=5000))
+    await core.handle_event(event("f1", "danmaku", text="排队 F1"))
+    await core.handle_event(event("f2", "danmaku", text="排队 F2"))
+    rows = await entries(core)
+    # 先把 r1 移入保留再恢复，形成 restore_seq；f1 手动置顶形成 manual_top_seq
+    await act(core, "hold", uid="r1", cycle_id=rows["r1"]["cycle_id"])
+    await act(core, "restore", uid="r1", cycle_id=rows["r1"]["cycle_id"])
+    await act(core, "top", uid="f1", cycle_id=rows["f1"]["cycle_id"])
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["r1", "f1", "g1", "f2"]
+
+    # 1) 取消置顶：f1 放回自然顺位（总督 g1 之后、同免费后入队的 f2 之前）
+    await act(core, "untop", uid="f1", cycle_id=rows["f1"]["cycle_id"])
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["r1", "g1", "f1", "f2"]
+
+    # 未固定/置顶再点取消置顶报错
+    with pytest.raises(QueueError):
+        await act(core, "untop", uid="f1", cycle_id=rows["f1"]["cycle_id"])
+
+    # 2) 将普通观众 f2 设为第 1 位（越过恢复用户 r1 与总督 g1），且新总督加入不顶掉已锁前列
+    rev_before_move = (await core.snapshot())["revision"]
+    await act(core, "move", uid="f2", cycle_id=rows["f2"]["cycle_id"], target_position=1, expected_revision=rev_before_move)
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["f2", "r1", "g1", "f1"]
+
+    # 已在固定顺位的用户不得再调 top 浪费撤销记录
+    with pytest.raises(QueueError):
+        await act(core, "top", uid="f2", cycle_id=rows["f2"]["cycle_id"])
+    assert (await core.snapshot())["undo"]["action"] == "move"
+
+    # 新进总督 g2 排在已固定第 1 位的 f2 与恢复优先 r1 之后、g1 之前
+    stale_rev = (await core.snapshot())["revision"]
+    await core.handle_event(event("g2", "guard", guard_level=1, paid=True, amount_milli=2000000))
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["f2", "r1", "g2", "g1", "f1"]
+
+    # 拿着旧快照 revision 的并发拖拽必须被拒绝（不误固定）
+    with pytest.raises(QueueError) as stale_err:
+        await act(core, "move", uid="f1", cycle_id=rows["f1"]["cycle_id"], target_position=2, expected_revision=stale_rev)
+    assert stale_err.value.status == 409
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["f2", "r1", "g2", "g1", "f1"]
+
+    # 3) 再把总督 g1 设为第 2 位，并验证撤销能完整还原 move 操作
+    rev_g1 = (await core.snapshot())["revision"]
+    await act(core, "move", uid="g1", cycle_id=rows["g1"]["cycle_id"], target_position=2, expected_revision=rev_g1)
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["f2", "g1", "r1", "g2", "f1"]
+    await act(core, "undo")
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["f2", "r1", "g2", "g1", "f1"]
+
+    # 4) 取消 f2 固定顺位，f2 回到自然末尾；但把 r1 推入服务位时清空 manual_order
+    await act(core, "untop", uid="f2", cycle_id=rows["f2"]["cycle_id"])
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["r1", "g2", "g1", "f1", "f2"]
+    await act(core, "next", cycle_id=None)
+    assert (await core.snapshot())["serving"]["uid"] == "r1"
+    rows = await entries(core)
+    cur_rev = (await core.snapshot())["revision"]
+    with pytest.raises(QueueError):
+        await act(core, "move", uid="r1", cycle_id=rows["r1"]["cycle_id"], target_position=1, expected_revision=cur_rev)
+    with pytest.raises(QueueError):
+        await act(core, "move", uid="g2", cycle_id=rows["g2"]["cycle_id"], target_position=99, expected_revision=cur_rev)
+
+
+@pytest.mark.asyncio
+async def test_display_issue2_toggles_and_announcement_scroll_api(tmp_path, monkeypatch):
+    import json, httpx
+    import app as app_mod
+
+    cfg = {
+        "host": "127.0.0.1", "port": 8022,
+        "database_path": str(tmp_path / "issue2.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+    }
+    cfg_path = tmp_path / "cfg_issue2.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    test_app = app_mod.app
+    test_app.state.bootstrap_config = None
+    async with test_app.router.lifespan_context(test_app):
+        transport = httpx.ASGITransport(app=test_app)
+        headers = {"Authorization": "Bearer admin-secret-token-123456"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8022") as client:
+            r0 = await client.get("/api/snapshot", headers=headers)
+            d0 = r0.json()["display"]
+            assert d0["announcement_scroll"] == "auto"
+            assert d0["show_stats"] is True
+            assert d0["show_badge"] is True
+            assert d0["show_note_prefix"] is False
+
+            r_ann = await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-ann-scroll-1",
+                "action": "announcement",
+                "announcement": "短说明",
+                "overlay_announcement_font_size": 24,
+                "overlay_announcement_scroll": "off",
+            })
+            assert r_ann.status_code == 200
+            assert r_ann.json()["snapshot"]["display"]["announcement_scroll"] == "off"
+
+            r_disp = await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-disp-issue2-1",
+                "action": "display",
+                "overlay_font_size": 23,
+                "overlay_visible_count": 12,
+                "overlay_scroll_speed": 24,
+                "overlay_announcement_scroll": "always",
+                "overlay_show_stats": False,
+                "overlay_show_badge": False,
+                "overlay_show_note_prefix": True,
+            })
+            assert r_disp.status_code == 200
+            d1 = r_disp.json()["snapshot"]["display"]
+            assert d1["announcement_scroll"] == "always"
+            assert d1["show_stats"] is False
+            assert d1["show_badge"] is False
+            assert d1["show_note_prefix"] is True
+
+            # HTTP 接口同时检验 move 与 untop
+            await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-add-1", "action": "add", "uid": "m1", "nickname": "M1",
+            })
+            await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-add-2", "action": "add", "uid": "m2", "nickname": "M2",
+            })
+            snap_http = (await client.get("/api/snapshot", headers=headers)).json()
+            snap_main = snap_http["main"]
+            m2 = next(r for r in snap_main if r["uid"] == "m2")
+            r_mv = await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-mv-1", "action": "move",
+                "uid": "m2", "cycle_id": m2["cycle_id"], "target_position": 1,
+                "expected_revision": snap_http["revision"],
+            })
+            assert r_mv.status_code == 200
+            assert [r["uid"] for r in r_mv.json()["snapshot"]["main"]] == ["m2", "m1"]
+            r_untop = await client.post("/api/admin/actions", headers=headers, json={
+                "request_id": "req-untop-1", "action": "untop",
+                "uid": "m2", "cycle_id": m2["cycle_id"],
+            })
+            assert r_untop.status_code == 200
+            assert [r["uid"] for r in r_untop.json()["snapshot"]["main"]] == ["m1", "m2"]
+
+
+@pytest.mark.asyncio
+async def test_clear_manual_order_non_first_pinned_top_and_gift_priority_downgrade(core):
+    # 1) 拖拽/调序连带锁定前列后，允许对非首位固定用户执行 top（含房管弹幕置顶）以及一键取消全部固定并支持撤销
+    await core.handle_event(event("u1", text="排队"))
+    await core.handle_event(event("u2", text="排队"))
+    await core.handle_event(event("u3", text="排队"))
+    snap0 = await core.snapshot()
+    await act(core, "move", uid="u1", cycle_id=snap0["main"][0]["cycle_id"],
+              target_position=3, expected_revision=snap0["revision"])
+    snap_pinned = await core.snapshot()
+    assert [r["uid"] for r in snap_pinned["main"]] == ["u2", "u3", "u1"]
+    assert all(r["manual_order"] is not None for r in snap_pinned["main"])
+
+    # 非首位固定用户 u1 执行 top 应直接提至固定区第 1 位
+    await act(core, "top", uid="u1", cycle_id=snap_pinned["main"][2]["cycle_id"])
+    snap_topped = await core.snapshot()
+    assert [r["uid"] for r in snap_topped["main"]] == ["u1", "u2", "u3"]
+
+    # 已在固定首位 u1 重复 top 仍应拒绝，不破坏撤销记录
+    with pytest.raises(QueueError, match="固定顺位首位"):
+        await act(core, "top", uid="u1", cycle_id=snap_topped["main"][0]["cycle_id"])
+
+    # 房管弹幕对非首位固定用户执行「置顶 3」也应成功提至首位
+    await act(core, "rules", dm_control_enabled=True)
+    res_mod = await core.handle_event(Event(
+        kind="danmaku", source="test", event_id="mod-top-pinned-1",
+        uid="mod1", nickname="房管", text="置顶 3", is_moderator=True,
+    ))
+    assert [r["uid"] for r in res_mod["snapshot"]["main"]] == ["u3", "u1", "u2"]
+
+    # 一键取消全部固定顺位后放回自然入队顺序，且支持一键撤销还原
+    rev_before_clear = res_mod["snapshot"]["revision"]
+    await act(core, "clear_manual_order", expected_revision=rev_before_clear)
+    snap_cleared = await core.snapshot()
+    assert [r["uid"] for r in snap_cleared["main"]] == ["u1", "u2", "u3"]
+    assert all(r["manual_order"] is None for r in snap_cleared["main"])
+    await act(core, "undo")
+    assert [r["uid"] for r in (await core.snapshot())["main"]] == ["u3", "u1", "u2"]
+
+    # 2) 指定礼物插队用户（gift_priority_hit=1）可通过 set_payment 降级为普通粉丝，也可显式保留
+    await act(core, "rules", gift_name_enabled=True, priority_gift_names=["小花花"])
+    await core.handle_event(Event(
+        kind="gift", source="test", event_id="named-gift-1",
+        uid="g_hit", nickname="指定礼粉丝", paid=True, amount_milli=100, gift_name="小花花",
+    ))
+    rows = await entries(core)
+    assert rows["g_hit"]["tier"] == "gift" and rows["g_hit"]["gift_priority_hit"] == 1
+
+    # 显式 clear_gift_priority=False 时，改金额为 0 仍保留指定礼物插队身份
+    await act(core, "set_payment", uid="g_hit", cycle_id=rows["g_hit"]["cycle_id"],
+              guard_level=0, captain=False, amount="0", clear_gift_priority=False)
+    rows = await entries(core)
+    assert rows["g_hit"]["tier"] == "gift" and rows["g_hit"]["gift_priority_hit"] == 1
+
+    # 显式 clear_gift_priority=True（或未传该字段且金额归零）可降级回普通粉丝，并可撤销
+    await act(core, "set_payment", uid="g_hit", cycle_id=rows["g_hit"]["cycle_id"],
+              guard_level=0, captain=False, amount="0", clear_gift_priority=True)
+    rows = await entries(core)
+    assert rows["g_hit"]["tier"] == "free" and rows["g_hit"]["gift_priority_hit"] == 0
+    await act(core, "undo")
+    rows = await entries(core)
+    assert rows["g_hit"]["tier"] == "gift" and rows["g_hit"]["gift_priority_hit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_undo_uses_runtime_db_threshold_not_startup_config_threshold(tmp_path):
+    db_path = tmp_path / "undo_runtime_threshold.db"
+    c1 = QueueCore(db_path, {"min_gift_price": 5})
+    await c1.open()
+    try:
+        await act(c1, "rules", min_gift_price="20")
+        await c1.handle_event(event("u_rt", text="排队"))
+        s1 = await c1.snapshot()
+        await act(c1, "delete", uid="u_rt", cycle_id=s1["main"][0]["cycle_id"])
+    finally:
+        await c1.close()
+
+    # 重启时 config 初始门槛改为 10，但库内生效门槛仍是 20，撤销应保持可用
+    c2 = QueueCore(db_path, {"min_gift_price": 10})
+    await c2.open()
+    try:
+        s2 = await c2.snapshot()
+        assert s2["rules"]["min_gift_price"] == "20"
+        assert s2["undo"]["available"] is True
+        await act(c2, "undo")
+        assert [r["uid"] for r in (await c2.snapshot())["main"]] == ["u_rt"]
+    finally:
+        await c2.close()
+
+
+def test_redact_log_tokens_in_place_preserves_length_and_avoids_nul_bytes(tmp_path):
+    import subprocess
+    import sys
+    from app import _redact_log_tokens
+
+    log_path = tmp_path / "live-queue.log"
+    tok = "secret-admin-token-abcdef1234567890"
+    orig_line = f"WARNING 管理入口：http://127.0.0.1:8000/admin?token={tok}\n"
+    log_path.write_text(orig_line, encoding="utf-8")
+    orig_len = log_path.stat().st_size
+
+    _redact_log_tokens(log_path)
+    raw = log_path.read_bytes()
+    assert len(raw) == orig_len
+    assert tok.encode("utf-8") not in raw
+    assert b"token=" not in raw
+    assert b"\x00" not in raw
+
+    # 验证在子进程持有继承追加文件句柄时原地脱敏后再写日志也不会产生 NUL 空洞
+    live_log = tmp_path / "inherited.log"
+    child_code = (
+        "import pathlib, sys; "
+        "sys.path.insert(0, sys.argv[2]); "
+        "from app import _redact_log_tokens; "
+        "print('WARNING http://127.0.0.1:8000/admin?token=SECRET_LIVE_TOKEN_9876543210', flush=True); "
+        "_redact_log_tokens(pathlib.Path(sys.argv[1])); "
+        "print('INFO after_redact_ok', flush=True)"
+    )
+    with open(live_log, "a", encoding="utf-8") as lf:
+        subprocess.run(
+            [sys.executable, "-c", child_code, str(live_log), str(Path(__file__).resolve().parents[1])],
+            stdout=lf, stderr=subprocess.STDOUT, check=True,
+        )
+    live_bytes = live_log.read_bytes()
+    assert b"SECRET_LIVE_TOKEN_9876543210" not in live_bytes
+    assert b"token=" not in live_bytes
+    assert b"after_redact_ok" in live_bytes
+    assert b"\x00" not in live_bytes
+
+
+@pytest.mark.asyncio
+async def test_setup_rollback_falls_back_when_os_replace_hits_sharing_violation(tmp_path, monkeypatch):
+    import json
+    import httpx
+    import app as app_mod
+
+    cfg_path = tmp_path / "cfg_rb.json"
+    orig_cfg = {
+        "host": "127.0.0.1", "port": 8029,
+        "database_path": str(tmp_path / "rb.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+    }
+    orig_bytes = json.dumps(orig_cfg).encode("utf-8")
+    cfg_path.write_bytes(orig_bytes)
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    test_app = app_mod.app
+    test_app.state.bootstrap_config = None
+    async with test_app.router.lifespan_context(test_app):
+        orig_replace = app_mod.os.replace
+        orig_start = app_mod._start_adapter_task
+        persisted_during_attempt = []
+
+        def fail_start_adapter(adapter, target_app, generation):
+            cur_bytes = cfg_path.read_bytes()
+            if json.loads(cur_bytes)["adapter"] == "bilibili":
+                persisted_during_attempt.append(cur_bytes)
+                raise RuntimeError("模拟切换失败")
+            return orig_start(adapter, target_app, generation)
+
+        def fail_replace(src, dst):
+            if str(src).endswith(".rollback.tmp"):
+                raise PermissionError("Windows sharing violation")
+            return orig_replace(src, dst)
+
+        monkeypatch.setattr(app_mod, "_start_adapter_task", fail_start_adapter)
+        monkeypatch.setattr(app_mod.os, "replace", fail_replace)
+
+        transport = httpx.ASGITransport(app=test_app)
+        headers = {"Authorization": "Bearer admin-secret-token-123456"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8029") as client:
+            with pytest.raises(RuntimeError, match="模拟切换失败"):
+                await client.post("/api/admin/setup", headers=headers, json={
+                    "adapter": "bilibili",
+                    "app_id": "123",
+                    "access_key_id": "ak",
+                    "access_key_secret": "as",
+                    "identity_code": "ic",
+                })
+        assert len(persisted_during_attempt) == 1
+        assert json.loads(persisted_during_attempt[0])["adapter"] == "bilibili"
+        assert cfg_path.read_bytes() == orig_bytes
+        assert not (tmp_path / "cfg_rb.json.rollback.tmp").exists()
+
+
+@pytest.mark.asyncio
+async def test_setup_rollback_keeps_backup_when_direct_write_also_fails(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from pathlib import Path
+    import app as app_mod
+
+    cfg_path = tmp_path / "cfg_rb2.json"
+    orig_cfg = {
+        "host": "127.0.0.1", "port": 8030,
+        "database_path": str(tmp_path / "rb2.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+    }
+    orig_bytes = json.dumps(orig_cfg).encode("utf-8")
+    cfg_path.write_bytes(orig_bytes)
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    test_app = app_mod.app
+    test_app.state.bootstrap_config = None
+    async with test_app.router.lifespan_context(test_app):
+        orig_replace = app_mod.os.replace
+        orig_write_bytes = Path.write_bytes
+
+        orig_start = app_mod._start_adapter_task
+
+        def fail_start_adapter(adapter, target_app, generation):
+            if json.loads(cfg_path.read_bytes())["adapter"] == "bilibili":
+                raise RuntimeError("模拟切换失败")
+            return orig_start(adapter, target_app, generation)
+
+        def fail_replace(src, dst):
+            if str(src).endswith(".rollback.tmp"):
+                raise PermissionError("Windows sharing violation")
+            return orig_replace(src, dst)
+
+        def fail_target_write_bytes(self, data):
+            if self == cfg_path:
+                raise PermissionError("target locked")
+            return orig_write_bytes(self, data)
+
+        monkeypatch.setattr(app_mod, "_start_adapter_task", fail_start_adapter)
+        monkeypatch.setattr(app_mod.os, "replace", fail_replace)
+        monkeypatch.setattr(Path, "write_bytes", fail_target_write_bytes)
+
+        transport = httpx.ASGITransport(app=test_app)
+        headers = {"Authorization": "Bearer admin-secret-token-123456"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8030") as client:
+            with pytest.raises(RuntimeError, match="模拟切换失败"):
+                await client.post("/api/admin/setup", headers=headers, json={
+                    "adapter": "bilibili",
+                    "app_id": "123",
+                    "access_key_id": "ak",
+                    "access_key_secret": "as",
+                    "identity_code": "ic",
+                })
+        backup_path = tmp_path / "cfg_rb2.json.rollback.tmp"
+        assert backup_path.exists()
+        assert backup_path.read_bytes() == orig_bytes
+
+        # 锁仍未解除时重试保存（即使落盘阶段本身也失败），不得用磁盘上第一次失败的残余新配置覆盖有效备份
+        def fail_persist_replace(src, dst):
+            if Path(dst) == cfg_path:
+                raise PermissionError("target locked during retry persist")
+            return orig_replace(src, dst)
+
+        monkeypatch.setattr(app_mod.os, "replace", fail_persist_replace)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8030") as client:
+            with pytest.raises(PermissionError, match="target locked during retry persist"):
+                await client.post("/api/admin/setup", headers=headers, json={
+                    "adapter": "bilibili",
+                    "app_id": "456",
+                    "access_key_id": "ak2",
+                    "access_key_secret": "as2",
+                    "identity_code": "ic2",
+                })
+        assert backup_path.exists()
+        assert backup_path.read_bytes() == orig_bytes
+
+        # 解锁并切换成功后，自动清理已过时的 .rollback.tmp
+        monkeypatch.setattr(app_mod, "_start_adapter_task", orig_start)
+        monkeypatch.setattr(app_mod.os, "replace", orig_replace)
+        monkeypatch.setattr(Path, "write_bytes", orig_write_bytes)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8030") as client:
+            resp = await client.post("/api/admin/setup", headers=headers, json={"adapter": "mock"})
+            assert resp.status_code == 200
+        assert not backup_path.exists()
+        assert json.loads(cfg_path.read_bytes())["adapter"] == "mock"
+
+
+@pytest.mark.asyncio
+async def test_undo_rules_threshold_recomputes_expired_gift_tier(core):
+    await act(core, "rules", min_gift_price="20")
+    await act(core, "rules", min_gift_price="5")
+    await core.handle_event(event("g10", "gift", paid=True, amount_milli=10000))
+    assert (await entries(core))["g10"]["tier"] == "gift"
+    # 撤销规则回退到 20 元门槛时，仅 10 元的用户必须降回 free
+    await act(core, "undo")
+    assert (await entries(core))["g10"]["tier"] == "free"
+
+
+@pytest.mark.asyncio
+async def test_undo_rules_preserves_restored_hold_gift_tier(core):
+    await act(core, "rules", min_gift_price="5")
+    await core.handle_event(event("h1", "gift", paid=True, amount_milli=5000))
+    cid = (await entries(core))["h1"]["cycle_id"]
+    await act(core, "hold", uid="h1", cycle_id=cid)
+    await act(core, "rules", min_gift_price="20")
+    await act(core, "restore", uid="h1", cycle_id=cid)
+    assert (await entries(core))["h1"]["tier"] == "gift"
+    await act(core, "rules", min_gift_price="10")
+    await core.handle_event(event("g10", "gift", paid=True, amount_milli=10000))
+    # 撤销 rules 回退到 20 元时：非恢复用户 g10 降为 free，但历史 hold 恢复用户 h1 必须保留 gift 身份
+    await act(core, "undo")
+    cur = await entries(core)
+    assert cur["g10"]["tier"] == "free"
+    assert cur["h1"]["tier"] == "gift"
+
+
+@pytest.mark.asyncio
+async def test_lower_threshold_upgrades_restored_hold_free_user(core):
+    await act(core, "rules", min_gift_price="20")
+    await core.handle_event(event("s0", text="排队"))
+    await core.handle_event(event("f_keep", text="排队"))
+    await core.handle_event(event("f_restored", text="排队"))
+    await core.handle_event(event("f_keep", "gift", paid=True, amount_milli=10000))
+    await core.handle_event(event("f_restored", "gift", paid=True, amount_milli=10000))
+    cid = (await entries(core))["f_restored"]["cycle_id"]
+    await act(core, "hold", uid="f_restored", cycle_id=cid)
+    await act(core, "restore", uid="f_restored", cycle_id=cid)
+    assert (await entries(core))["f_restored"]["tier"] == "free"
+    await act(core, "rules", min_gift_price="5", allow_free_hold=False)
+    cur = await entries(core)
+    assert cur["f_keep"]["tier"] == "gift"
+    assert cur["f_restored"]["tier"] == "gift"
+    # 已达标并升级的恢复用户，在关闭允许普通粉丝移入保留区后仍可再次移入保留区
+    await act(core, "hold", uid="f_restored", cycle_id=cid)
+    assert (await entries(core))["f_restored"]["location"] == "hold"
+
+
+@pytest.mark.asyncio
+async def test_undo_lower_threshold_reverts_post_restore_gift_tier(core):
+    await act(core, "rules", min_gift_price="5")
+    await core.handle_event(event("h_preserved", "gift", paid=True, amount_milli=5000))
+    hp_cid = (await entries(core))["h_preserved"]["cycle_id"]
+    await act(core, "hold", uid="h_preserved", cycle_id=hp_cid)
+
+    await act(core, "rules", min_gift_price="20")
+    await act(core, "restore", uid="h_preserved", cycle_id=hp_cid)
+    await core.handle_event(event("u_ctrl", text="排队"))
+    await core.handle_event(event("u_restored", text="排队"))
+    ur_cid = (await entries(core))["u_restored"]["cycle_id"]
+    await act(core, "hold", uid="u_restored", cycle_id=ur_cid)
+    await act(core, "restore", uid="u_restored", cycle_id=ur_cid)
+    assert (await entries(core))["u_restored"]["tier"] == "free"
+
+    # 降门槛后才通过新礼物拿到 gift 身份：撤销回 20 元时必须随对照用户一起回退为 free
+    await act(core, "rules", min_gift_price="5")
+    await core.handle_event(event("u_ctrl", "gift", paid=True, amount_milli=10000))
+    await core.handle_event(event("u_restored", "gift", paid=True, amount_milli=10000))
+    cur_mid = await entries(core)
+    assert cur_mid["u_ctrl"]["tier"] == "gift"
+    assert cur_mid["u_restored"]["tier"] == "gift"
+
+    await act(core, "undo")
+    cur_after = await entries(core)
+    assert cur_after["u_ctrl"]["tier"] == "free"
+    assert cur_after["u_restored"]["tier"] == "free"
+    assert cur_after["h_preserved"]["tier"] == "gift"
+
+
+@pytest.mark.asyncio
+async def test_setup_rollback_ignores_stale_or_corrupt_backup_file(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from pathlib import Path
+    import app as app_mod
+
+    cfg_path = tmp_path / "cfg_stale.json"
+    orig_cfg = {
+        "host": "127.0.0.1", "port": 8031,
+        "database_path": str(tmp_path / "stale.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+    }
+    cfg_path.write_bytes(json.dumps(orig_cfg).encode("utf-8"))
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    test_app = app_mod.app
+    test_app.state.bootstrap_config = None
+    async with test_app.router.lifespan_context(test_app):
+        transport = httpx.ASGITransport(app=test_app)
+        headers = {"Authorization": "Bearer admin-secret-token-123456"}
+        backup_path = tmp_path / "cfg_stale.json.rollback.tmp"
+        orig_unlink = Path.unlink
+        orig_start = app_mod._start_adapter_task
+
+        # 1) 第一次保存成功但残留了上一次未能删掉的旧 .rollback.tmp
+        backup_path.write_bytes(b'{"adapter": "stale-old"}')
+
+        def block_backup_unlink(self, missing_ok=False):
+            if self == backup_path:
+                raise PermissionError("unlink locked")
+            return orig_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", block_backup_unlink)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8031") as client:
+            resp = await client.post("/api/admin/setup", headers=headers, json={
+                "adapter": "bilibili",
+                "app_id": "123",
+                "access_key_id": "ak",
+                "access_key_secret": "as",
+                "identity_code": "ic",
+            })
+            assert resp.status_code == 200
+        assert backup_path.exists()
+        saved_v1 = cfg_path.read_bytes()
+        assert json.loads(saved_v1)["adapter"] == "bilibili"
+
+        # 2) 下一次切换失败时，不得采用残留旧备份（哪怕已被截断损坏），必须回滚到 saved_v1
+        monkeypatch.setattr(Path, "unlink", orig_unlink)
+        backup_path.write_bytes(b'{"adapter": "truncated')
+
+        def fail_mock_switch(adapter, target_app, generation):
+            if adapter is target_app.state.mock:
+                raise RuntimeError("模拟切换失败")
+            return orig_start(adapter, target_app, generation)
+
+        monkeypatch.setattr(app_mod, "_start_adapter_task", fail_mock_switch)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8031") as client:
+            with pytest.raises(RuntimeError, match="模拟切换失败"):
+                await client.post("/api/admin/setup", headers=headers, json={"adapter": "mock"})
+        assert cfg_path.read_bytes() == saved_v1
+        assert json.loads(cfg_path.read_bytes())["adapter"] == "bilibili"
+        assert not backup_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_setup_rollback_initial_unlink_lock_then_retry_unlinks_cleanly(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from pathlib import Path
+    import app as app_mod
+
+    cfg_path = tmp_path / "cfg_fresh.json"
+    assert not cfg_path.exists()
+    monkeypatch.setenv("LIVE_QUEUE_CONFIG", str(cfg_path))
+    test_app = app_mod.app
+    test_app.state.bootstrap_config = {
+        "host": "127.0.0.1", "port": 8032,
+        "database_path": str(tmp_path / "fresh.db"),
+        "adapter": "mock",
+        "admin_token": "admin-secret-token-123456",
+        "overlay_token": "overlay-secret-token-123456",
+        "_config_path": str(cfg_path),
+        "_needs_setup": True,
+    }
+    try:
+        async with test_app.router.lifespan_context(test_app):
+            transport = httpx.ASGITransport(app=test_app)
+            headers = {"Authorization": "Bearer admin-secret-token-123456"}
+            orig_unlink = Path.unlink
+            orig_start = app_mod._start_adapter_task
+
+            def fail_bili_start(adapter, target_app, generation):
+                if adapter is not target_app.state.mock:
+                    raise RuntimeError("模拟首次切换失败")
+                return orig_start(adapter, target_app, generation)
+
+            def lock_cfg_unlink(self, missing_ok=False):
+                if self == cfg_path:
+                    raise PermissionError("unlink locked on initial rollback")
+                return orig_unlink(self, missing_ok=missing_ok)
+
+            monkeypatch.setattr(app_mod, "_start_adapter_task", fail_bili_start)
+            monkeypatch.setattr(Path, "unlink", lock_cfg_unlink)
+
+            # 1) 初次无配置文件，保存落盘后切换失败，删除新配置时又遇到共享锁，留下待清理配置
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8032") as client:
+                with pytest.raises(RuntimeError, match="模拟首次切换失败"):
+                    await client.post("/api/admin/setup", headers=headers, json={
+                        "adapter": "bilibili",
+                        "app_id": "123",
+                        "access_key_id": "ak",
+                        "access_key_secret": "as",
+                        "identity_code": "ic",
+                    })
+            assert cfg_path.exists()
+            assert test_app.state.pending_rollback_state == (False, None)
+
+            # 2) 解锁后再次保存仍失败：不得把第一次失败的配置当成有效旧配置留在磁盘上，必须删干净
+            monkeypatch.setattr(Path, "unlink", orig_unlink)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8032") as client:
+                with pytest.raises(RuntimeError, match="模拟首次切换失败"):
+                    await client.post("/api/admin/setup", headers=headers, json={
+                        "adapter": "bilibili",
+                        "app_id": "456",
+                        "access_key_id": "ak2",
+                        "access_key_secret": "as2",
+                        "identity_code": "ic2",
+                    })
+            assert not cfg_path.exists()
+            assert test_app.state.pending_rollback_state is None
+    finally:
+        test_app.state.bootstrap_config = None
+
+
+@pytest.mark.asyncio
+async def test_serving_restored_hold_gift_survives_unrelated_rules_update(core):
+    await act(core, "rules", min_gift_price="5")
+    await core.handle_event(event("h_srv", "gift", paid=True, amount_milli=5000))
+    cid = (await entries(core))["h_srv"]["cycle_id"]
+    await act(core, "hold", uid="h_srv", cycle_id=cid)
+    await act(core, "rules", min_gift_price="20", allow_free_hold=False)
+    await act(core, "restore", uid="h_srv", cycle_id=cid)
+    await act(core, "next", cycle_id=None)
+    assert (await core.snapshot())["serving"]["tier"] == "gift"
+
+    # 服务中途修改无关规则（触发 _recompute_gift_tiers），正在服务的历史恢复礼物用户不得掉级为 free
+    await act(core, "rules", dm_control_enabled=True)
+    serving = (await core.snapshot())["serving"]
+    assert serving is not None and serving["uid"] == "h_srv" and serving["tier"] == "gift"
+    # 且在 allow_free_hold=False 下仍允许将其再次移入保留区
+    await act(core, "hold", uid="h_srv", cycle_id=cid)
+    assert (await entries(core))["h_srv"]["location"] == "hold"

@@ -198,6 +198,12 @@
     }
     .ticker-track { display: flex; width: max-content; animation: ticker var(--duration, 30s) linear infinite; }
     .ticker-copy { flex: none; min-width: min(680px, 90vw); padding-right: 80px; box-sizing: border-box; white-space: pre; }
+    .ticker-text { display: inline-block; }
+    .announcement.is-static .ticker-track { width: 100%; animation: none; justify-content: center; }
+    .announcement.is-static .ticker-copy { min-width: 0; max-width: 100%; padding: 0 14px; text-align: center; }
+    .announcement.is-static .ticker-copy[aria-hidden] { display: none; }
+    .announcement.is-wrapped .ticker-copy,
+    .announcement.is-wrapped .ticker-text { white-space: pre-wrap; word-break: break-word; }
     @keyframes ticker { to { transform: translateX(-50%); } }
 
     .stats {
@@ -263,6 +269,7 @@
     .amount { flex: none; font-size: calc(var(--badge-font-size, 14px) * 1.15); color: var(--amount-color); font-weight: 800; }
     .nickname { min-width: 0; flex: 1 1 auto; font-size: var(--name-font-size, calc(23px * var(--font-scale, 1))); font-weight: 800; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .note { margin: calc(5px * var(--font-scale, 1)) 0 0; color: var(--note-color); font-size: calc(17px * var(--font-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .note-prefix { font-weight: 700; color: var(--amount-color); }
 
     .label {
       display: inline-flex;
@@ -340,14 +347,15 @@
 <body>
   <div id="app" v-cloak>
   <main class="overlay" :data-theme="s.display.theme || 'starlight'" :style="{ '--font-scale': s.display.font_size / 23, '--ui-scale': (s.display.ui_scale ?? 100) / 100, '--name-font-size': (s.display.name_font_size ?? s.display.font_size ?? 23) + 'px', '--badge-font-size': (s.display.badge_font_size ?? 14) + 'px', '--stats-font-size': (s.display.stats_font_size ?? 22) + 'px', '--announce-font-size': (s.display.announcement_font_size ?? 22) + 'px', '--panel-alpha': (s.display.opacity ?? 90) / 100 }">
-    <section v-if="s.announcement" class="panel announcement" aria-label="排队说明">
+    <section v-if="s.announcement" class="panel announcement" aria-label="排队说明"
+      v-announcement-scroll="{ text: s.announcement, mode: s.display.announcement_scroll || 'auto', font_size: s.display.announcement_font_size ?? 22 }">
       <div class="ticker-track" :style="{ '--duration': Math.max(24, s.announcement.length * .4) + 's' }">
-        <span class="ticker-copy">{{ s.announcement }}</span>
+        <span class="ticker-copy"><span class="ticker-text">{{ s.announcement }}</span></span>
         <span class="ticker-copy" aria-hidden="true">{{ s.announcement }}</span>
       </div>
     </section>
 
-    <header class="panel stats">
+    <header v-if="s.display.show_stats ?? true" class="panel stats">
       <span class="stats-star" aria-hidden="true">✦</span>
       <template v-if="s.guard_stats && (s.guard_stats.governor || s.guard_stats.admiral)">
         <span v-if="s.guard_stats.governor">总督：<b>{{ s.guard_stats.governor }}</b></span>
@@ -364,11 +372,11 @@
       <div class="min-w-0">
         <div class="label"><span class="live-dot" aria-hidden="true"></span>正在服务</div>
         <div class="identity">
-          <span class="badge" :class="tierClass(s.serving.tier, s.serving.guard_level)">{{ tierName(s.serving.tier, s.serving.guard_level) }}</span>
+          <span v-if="s.display.show_badge ?? true" class="badge" :class="tierClass(s.serving.tier, s.serving.guard_level)">{{ tierName(s.serving.tier, s.serving.guard_level) }}</span>
           <span v-if="s.serving.effective_amount !== '0'" class="amount">¥{{ s.serving.effective_amount }}</span>
           <span class="nickname">{{ s.serving.nickname }}</span>
         </div>
-        <p v-if="s.serving.note" class="note">{{ s.serving.note }}</p>
+        <p v-if="s.serving.note" class="note"><span v-if="s.display.show_note_prefix" class="note-prefix">备注：</span>{{ s.serving.note }}</p>
       </div>
     </article>
     <div v-else-if="s.main.length" class="panel empty">等待主播开始服务</div>
@@ -378,11 +386,11 @@
       <div class="number">{{ entry.number }}</div>
       <div class="min-w-0">
         <div class="identity">
-          <span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
+          <span v-if="s.display.show_badge ?? true" class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
           <span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span>
           <span class="nickname">{{ entry.nickname }}</span>
         </div>
-        <p v-if="entry.note" class="note">{{ entry.note }}</p>
+        <p v-if="entry.note" class="note"><span v-if="s.display.show_note_prefix" class="note-prefix">备注：</span>{{ entry.note }}</p>
       </div>
     </article>
     </div></div>
@@ -395,11 +403,11 @@
         <div class="number">{{ entry.number }}</div>
         <div class="min-w-0">
           <div class="identity">
-            <span class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
+            <span v-if="s.display.show_badge ?? true" class="badge" :class="tierClass(entry.tier, entry.guard_level)">{{ tierName(entry.tier, entry.guard_level) }}</span>
             <span v-if="entry.effective_amount !== '0'" class="amount">¥{{ entry.effective_amount }}</span>
             <span class="nickname">{{ entry.nickname }}</span>
           </div>
-          <p v-if="entry.note" class="note">{{ entry.note }}</p>
+          <p v-if="entry.note" class="note"><span v-if="s.display.show_note_prefix" class="note-prefix">备注：</span>{{ entry.note }}</p>
         </div>
       </article>
       </div></div>
@@ -433,7 +441,21 @@
             return;
           }
           const count = state.settings.visible_count;
-          el.style.maxHeight = (row.getBoundingClientRect().height * count + 7 * (count - 1)) + 'px';
+          const rows = track.children;
+          let maxHeight = 0;
+          if (rows && rows.length) {
+            const sample = Math.min(count, rows.length);
+            for (let i = 0; i < sample; i++) {
+              maxHeight += rows[i].getBoundingClientRect().height;
+            }
+            if (sample < count) {
+              maxHeight += row.getBoundingClientRect().height * (count - sample);
+            }
+            maxHeight += 7 * (count - 1);
+          } else {
+            maxHeight = row.getBoundingClientRect().height * count + 7 * (count - 1);
+          }
+          el.style.maxHeight = maxHeight + 'px';
           const rawDistance = track.offsetHeight - el.clientHeight;
           const distance = rawDistance > 1 ? rawDistance : 0;
           const speed = state.settings.scroll_speed;
@@ -474,8 +496,65 @@
         state.style.remove();
       },
     };
+    const autoAnnouncementScroll = {
+      mounted(el, binding) {
+        const state = el._announceScroll = { settings: binding.value || {}, signature: '' };
+        const toggleClass = (name, active) => {
+          if (el.classList && el.classList.toggle) el.classList.toggle(name, active);
+        };
+        const layout = () => {
+          const track = el.firstElementChild;
+          const copyEl = track ? track.firstElementChild : null;
+          const textEl = copyEl ? copyEl.firstElementChild : null;
+          const cfg = state.settings || {};
+          const mode = cfg.mode === 'always' || cfg.mode === 'off' ? cfg.mode : 'auto';
+          if (mode === 'off') {
+            const sig = ['off', cfg.text || '', cfg.font_size || 22].join(':');
+            if (sig === state.signature) return;
+            state.signature = sig;
+            toggleClass('is-static', true);
+            toggleClass('is-wrapped', true);
+            return;
+          }
+          toggleClass('is-wrapped', false);
+          if (mode === 'always') {
+            const sig = ['always', cfg.text || '', cfg.font_size || 22].join(':');
+            if (sig === state.signature) return;
+            state.signature = sig;
+            toggleClass('is-static', false);
+            return;
+          }
+          const textWidth = textEl ? (textEl.getBoundingClientRect ? textEl.getBoundingClientRect().width : textEl.offsetWidth || 0) : 0;
+          const boxWidth = Math.max(0, (el.clientWidth || 0) - 28);
+          const signature = ['auto', cfg.text || '', cfg.font_size || 22, Math.round(textWidth), Math.round(boxWidth)].join(':');
+          if (signature === state.signature) return;
+          state.signature = signature;
+          // auto 模式：在有明确布局尺寸时，若文本能完整放入容器，则关闭滚动居中展示。
+          const fits = boxWidth > 0 && textWidth > 0 && textWidth <= boxWidth + 1;
+          toggleClass('is-static', fits);
+        };
+        state.layout = layout;
+        if (typeof ResizeObserver !== 'undefined') {
+          state.observer = new ResizeObserver(layout);
+          state.observer.observe(el);
+          const textEl = el.firstElementChild?.firstElementChild?.firstElementChild;
+          if (textEl) state.observer.observe(textEl);
+        }
+        state.timer = setInterval(layout, 1000);
+        layout();
+      },
+      updated(el, binding) {
+        el._announceScroll.settings = binding.value || {};
+        el._announceScroll.layout();
+      },
+      unmounted(el) {
+        const state = el._announceScroll;
+        clearInterval(state.timer);
+        if (state.observer) state.observer.disconnect();
+      },
+    };
     Vue.createApp({
-      directives: { autoScroll },
+      directives: { autoScroll, announcementScroll: autoAnnouncementScroll },
       setup() {
         const queue = LiveQueue.useQueue();
         return { s: queue.snapshot, connected: queue.connected,

@@ -4,6 +4,21 @@
 
 ---
 
+## v1.1.5（2026-12-11 · 队列拖拽调序/设名次/取消置顶、OBS 智能公告与栏位开关及未登录黄标提醒）
+
+### 新增与优化
+- **队列拖拽重排、指定等待名次、取消置顶与一键取消全部固定**（[schema.sql](schema.sql)、[queue_core.py](queue_core.py)、[app.py](app.py)、[static/admin.html](static/admin.html)）：
+  - 等待主队列新增 `manual_order` 统一人工位序与 `move` / `untop` / `clear_manual_order` 操作：非搜索筛选时按住手柄或卡片空白处可拖拽排序（不干扰卡片内昵称/UID 划选与输入框编辑），每行支持输入「等待第 `1~N` 位」直接调序（可跨越大航海及恢复优先用户锁定前列），支持单行「取消固定 / 取消置顶」及等待区顶部「取消全部固定」一键放回自动优先级排序；非首位固定用户仍支持通过 `top` 或房管弹幕 `置顶` 提至首位；全程无缝联动「撤销上一步」与持久化，推进服务或移入保留区自动清除人工顺位。
+- **OBS 展示页智能滚动说明与栏位显隐开关（[Issue #2](https://github.com/Axcxz1/hanpi-live-queue/issues/2)）**（[queue_core.py](queue_core.py)、[static/admin.html](static/admin.html)、[static/overlay.html](static/overlay.html)）：
+  - 顶部说明栏新增滚动方式：`auto` 智能判断（默认，文本能在可视宽度内完整展示时自动静态居中、不重复滚动；超出才启动跑马灯，并在 `off -> auto` 切换时先恢复单行再测量避免首帧误判）、`always` 始终滚动、`off` 关闭滚动（换行静态显示）；主列表可见区高度按前 `N` 行实际高度累加，混合备注行展示更准确。
+  - 「OBS 展示布局与皮肤」新增 3 项开关：显示/隐藏顶部舰长与礼物统计栏、显示/隐藏观众身份头衔标签（关闭后昵称等自动左移补位）、备注前统一展示高亮 `备注：` 前缀。
+- **`bilibili_web` 未登录 `SESSDATA` / `uid=0` 匿名打码黄标提醒与降噪**（[adapters/bilibili_web.py](adapters/bilibili_web.py)）：
+  - 在保持连接状态绿灯不变的前提下，当未配置 `SESSDATA`、`/x/web-interface/nav` 返回未登录或长连接收到 `uid=0` 匿名排队弹幕 / 付费礼物事件时，自动在控制台顶栏绿灯旁亮起黄色健康徽章提示扫码登录，收到有效 `uid > 0` 事件后自动恢复（若有礼物解析异常则回退显示对应告警）；`op=8` 鉴权通过时合并健康状态单次广播，免费银瓜子 `SEND_GIFT_V2` 匿名包静默过滤、付费匿名礼物统一限频告警避免刷爆日志。
+- **细节修复与边界加固**（[queue_core.py](queue_core.py)、[app.py](app.py)、[adapters/base.py](adapters/base.py)、[static/admin.html](static/admin.html)、[使用说明.txt](使用说明.txt)）：
+  - `set_payment` 支持在「改身份/金额」中显式勾选取消指定礼物插队资格（未勾选且金额未改时保留指定礼物资格，金额归零则按是否勾选与实际门槛重算）；`v1.1.5` 撤销记录按 `threshold_scope="runtime"` 保存与校验当前生效门槛 `_current_threshold()`，并兼容 `v1.1.4` 存量撤销记录的构造期门槛口径；`_redact_log_tokens` 改为原地等字节脱敏以消除 Windows 继承日志句柄截断产生 `\x00` 空洞，热切换失败回滚 `config.json` 改用临时文件原子替换；`parse_queue_command()` 补充排除 `开服 / 关服 / 炸服 / 合服 / 换服` 等游戏闲聊词。
+
+---
+
 ## v1.1.4（2026-12-05 · 「排队*服」无空格防呆、网页礼物健康徽章与排序查询优化）
 
 ### 新增与优化

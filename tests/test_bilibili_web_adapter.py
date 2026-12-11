@@ -800,3 +800,174 @@ async def test_web_adapter_gift_health_monitor_filters_silver_and_auto_clears(mo
     assert [e.amount_milli for e in delivered if e.kind == "gift"] == [0, 0, 0, 2000]
     assert flaky_calls == 2
     assert recovered_notes == ["礼物金额或名称解析疑异常，建议改用官方开放平台"]
+
+
+@pytest.mark.asyncio
+async def test_web_adapter_sessdata_missing_or_uid0_triggers_and_recovers_health_badge():
+    # 1) 未配置 SESSDATA 连接成功即挂黄标，保持绿灯 connected
+    statuses_no_cookie = []
+
+    async def cap_no_cookie(st):
+        statuses_no_cookie.append(st)
+
+    a_no_cookie = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": 1950887088, "sessdata": "",
+    }, on_status=cap_no_cookie)
+    a_no_cookie.room_id = 1950887088
+    frames_no_cookie = [
+        packet(8, b'{"code":0}'),
+        packet(5, json.dumps({
+            "cmd": "DANMU_MSG",
+            "info": [[], "排队", [0, "匿名观众", 0]],
+        }).encode()),
+        ConnectionError("done"),
+    ]
+    with pytest.raises(ConnectionError):
+        await a_no_cookie._read(SimpleNamespace(recv=AsyncMock(side_effect=frames_no_cookie)), asyncio.Event())
+    assert statuses_no_cookie[-1]["state"] == "connected"
+    assert "未登录 SESSDATA" in statuses_no_cookie[-1]["health_note"]
+
+    # 2) 已填 SESSDATA 但失效：收到 uid=0 的 SEND_GIFT_V2 异常丢弃也触发黄标；后续收到 uid>0 正常事件自动恢复
+    import base64
+    statuses_expired = []
+
+    async def cap_expired(st):
+        statuses_expired.append(st)
+
+    a_expired = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": 1950887088, "sessdata": "expired_cookie",
+    }, on_status=cap_expired)
+    a_expired.room_id = 1950887088
+
+    gift_v2_uid0 = packet(5, json.dumps({
+        "cmd": "SEND_GIFT_V2",
+        "data": {
+            "pb": base64.b64encode(
+                _pb_field_int(1, 0) + _pb_field_bytes(10, _pb_field_bytes(2, b"Flower") + _pb_field_int(3, 1) + _pb_field_int(7, 100) + _pb_field_bytes(8, b"gold"))
+            ).decode("ascii"),
+        },
+    }).encode())
+    bad_gift_with_uid = packet(5, json.dumps({
+        "cmd": "SEND_GIFT",
+        "data": {"coin_type": "gold", "uid": 777777, "uname": "U", "giftName": "花", "price": "bad_price"},
+    }).encode())
+    silver_only_v2 = packet(5, json.dumps({
+        "cmd": "SEND_GIFT_V2",
+        "data": {
+            "pb": base64.b64encode(
+                _pb_field_int(1, 777777) + _pb_field_bytes(10, _pb_field_bytes(2, b"Latiao") + _pb_field_int(3, 1) + _pb_field_int(7, 10) + _pb_field_bytes(8, b"silver"))
+            ).decode("ascii"),
+        },
+    }).encode())
+    bad_guard_overflow = packet(5, json.dumps({
+        "cmd": "GUARD_BUY",
+        "data": {"uid": 777777, "username": "G", "guard_level": 3, "price": 10**20, "num": 1},
+    }).encode())
+    frames_expired = [
+        packet(8, b'{"code":0}'),
+        gift_v2_uid0,
+        bad_gift_with_uid,
+        silver_only_v2,
+        bad_guard_overflow,
+        packet(5, json.dumps({
+            "cmd": "DANMU_MSG",
+            "info": [[], "排队", [889900, "正常观众", 0]],
+        }).encode()),
+        ConnectionError("done"),
+    ]
+    with pytest.raises(ConnectionError):
+        await a_expired._read(SimpleNamespace(recv=AsyncMock(side_effect=frames_expired)), asyncio.Event())
+    notes = [s["health_note"] for s in statuses_expired]
+    assert any("SESSDATA 已失效" in n for n in notes)
+    assert len(notes) >= 2 and "SESSDATA 已失效" in notes[-2]
+    assert notes[-1] == ""
+    assert all(s["state"] == "connected" for s in statuses_expired)
+
+
+@pytest.mark.asyncio
+async def test_web_adapter_uid0_silver_and_gold_gifts_silent_throttled_and_single_op8_emit(caplog):
+    import base64
+
+    statuses = []
+
+    async def cap(st):
+        statuses.append(st)
+
+    adapter = BilibiliWebAdapter(AsyncMock(return_value={}), {
+        "room_id": 1950887088, "sessdata": "",
+    }, on_status=cap)
+    adapter.room_id = 1950887088
+
+    # 1) 未登录 uid=0 的免费银瓜子 SEND_GIFT_V2 必须静默跳过，绝不抛 ValueError 或刷 ERROR 日志
+    silver_uid0_pb = (
+        _pb_field_int(1, 0)
+        + _pb_field_bytes(10, _pb_field_bytes(2, "辣条".encode()) + _pb_field_int(3, 1) + _pb_field_int(7, 100) + _pb_field_bytes(8, b"silver"))
+    )
+    assert adapter.normalize_many({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"pb": base64.b64encode(silver_uid0_pb).decode("ascii")},
+    }) == []
+
+    # 2) 未登录 uid=0 的付费金瓜子 SEND_GIFT / SEND_GIFT_V2 返回空并触发黄标，不刷 ERROR 日志
+    gold_uid0_pb = (
+        _pb_field_int(1, 0)
+        + _pb_field_bytes(10, _pb_field_bytes(2, "小花花".encode()) + _pb_field_int(3, 1) + _pb_field_int(7, 100) + _pb_field_bytes(8, b"gold"))
+    )
+    frames = [
+        packet(8, b'{"code":0}'),
+        packet(5, json.dumps({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(silver_uid0_pb).decode("ascii")}}).encode()),
+        packet(5, json.dumps({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(gold_uid0_pb).decode("ascii")}}).encode()),
+        packet(5, json.dumps({"cmd": "SEND_GIFT", "data": {"coin_type": "gold", "uid": 0, "uname": "匿名", "giftName": "花", "total_coin": 100}}).encode()),
+        ConnectionError("done"),
+    ]
+    with caplog.at_level("ERROR", logger="adapters.bilibili_web"):
+        with pytest.raises(ConnectionError):
+            await adapter._read(SimpleNamespace(recv=AsyncMock(side_effect=frames)), asyncio.Event())
+
+    # op=8 应一次性推送包含未登录黄标的 connected 状态（不会先发一次空黄标再发一次）
+    assert len(statuses) == 1
+    assert statuses[0]["state"] == "connected"
+    assert "未登录 SESSDATA" in statuses[0]["health_note"]
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+    # 3) 匿名 GUARD_BUY / SUPER_CHAT_MESSAGE 走限频不刷 ERROR；混合 [gold_bad, unknown] V2 包严格按原序打断
+    caplog.clear()
+    a_mix = BilibiliWebAdapter(AsyncMock(return_value={}), {"room_id": 1950887088, "sessdata": "s"})
+    a_mix.room_id = 1950887088
+    a_mix._observe_gift_coin("gold_bad")
+    a_mix._observe_gift_coin("gold_bad")
+    mix_v2_pb = (
+        _pb_field_int(1, 555666)
+        + _pb_field_bytes(10, _pb_field_bytes(2, b"BadGold") + _pb_field_int(3, 1) + _pb_field_int(7, 0) + _pb_field_bytes(8, b"gold"))
+        + _pb_field_bytes(10, _pb_field_bytes(2, b"Unk") + _pb_field_int(3, 1) + _pb_field_int(7, 100) + _pb_field_bytes(8, b"gold_svip"))
+    )
+    mix_evs = a_mix.normalize_many({"cmd": "SEND_GIFT_V2", "data": {"pb": base64.b64encode(mix_v2_pb).decode("ascii")}})
+    assert len(mix_evs) == 1
+    assert "礼物金额或名称解析疑异常" in a_mix._desired_health_note
+
+    with caplog.at_level("ERROR", logger="adapters.bilibili_web"):
+        assert a_mix.normalize_many({"cmd": "GUARD_BUY", "data": {"uid": 0, "guard_level": 3, "price": 198000}}) == []
+        assert a_mix.normalize_many({"cmd": "SUPER_CHAT_MESSAGE", "data": {"uid": 0, "price": 30, "message": "sc"}}) == []
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+    # 4) silver-only SEND_GIFT_V2 即使 senders 字段损坏，也先跳过而不触发 ValueError
+    caplog.clear()
+    silver_bad_sender_pb = (
+        _pb_field_bytes(10, _pb_field_bytes(2, "辣条".encode()) + _pb_field_int(3, 1) + _pb_field_int(7, 100) + _pb_field_bytes(8, b"silver"))
+        + _pb_field_bytes(15, b"\xff\xff\xff\x01")
+    )
+    assert a_mix.normalize_many({
+        "cmd": "SEND_GIFT_V2",
+        "data": {"pb": base64.b64encode(silver_bad_sender_pb).decode("ascii")},
+    }) == []
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+    # 5) 两种健康告警文案交替出现时，各自按 60 秒独立限频
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="adapters.bilibili_web"):
+        a_mix._warn_health_once("健康告警A")
+        a_mix._warn_health_once("健康告警B")
+        a_mix._warn_health_once("健康告警A")
+        a_mix._warn_health_once("健康告警B")
+    warnings = [r.message for r in caplog.records if "网页端健康监测触发" in r.message]
+    assert len(warnings) == 2

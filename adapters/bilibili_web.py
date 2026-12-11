@@ -332,7 +332,46 @@ class BilibiliWebAdapter(BaseAdapter):
         self._gift_unknown_streak = 0
         self._gift_bad_streak = 0
         self._gift_healthy_streak = 0
-        self._desired_health_note = ""
+        self._gift_health_note = ""
+        self._auth_health_note = ""
+        self._health_warn_timestamps: dict[str, float] = {}
+
+    @property
+    def _desired_health_note(self) -> str:
+        """汇总鉴权告警（优先）与礼物协议告警，保持健康状态单一出口。"""
+        return self._auth_health_note or self._gift_health_note
+
+    def _warn_health_once(self, note: str) -> None:
+        if not note:
+            return
+        now = time.monotonic()
+        last_at = self._health_warn_timestamps.get(note)
+        if last_at is not None and now - last_at < 60:
+            return
+        log.warning("网页端健康监测触发：%s", note)
+        self._health_warn_timestamps[note] = now
+
+    def _mark_auth_masked(self) -> None:
+        self._auth_health_note = (
+            "SESSDATA 已失效，观众排队与送礼已被B站匿名打码，请重新扫码登录"
+            if self.sessdata
+            else "未登录 SESSDATA，观众排队与送礼已被B站匿名打码，请点击「接入设置」扫码登录"
+        )
+
+    def _require_positive_uid(self, value, name: str = "uid") -> int:
+        if type(value) is int and value == 0:
+            self._mark_auth_masked()
+        return self._positive_uid(value, name)
+
+    async def _sync_health_status(self) -> None:
+        desired_note = self._desired_health_note
+        if desired_note == self._health_note:
+            return
+        try:
+            await self.set_health(desired_note)
+            self._warn_health_once(desired_note)
+        except Exception as exc:
+            log.warning("更新网页健康提示失败（%s: %s）", type(exc).__name__, str(exc)[:120])
 
     def _observe_gift_coin(self, kind: str) -> None:
         """剔除 silver 免费礼物后，按连续异常与连续正常阈值追踪网页礼物协议健康态。"""
@@ -343,27 +382,27 @@ class BilibiliWebAdapter(BaseAdapter):
             self._gift_bad_streak = 0
             self._gift_healthy_streak += 1
             if self._gift_healthy_streak >= 20:
-                self._desired_health_note = ""
+                self._gift_health_note = ""
             return
         if kind == "gold_bad":
             self._gift_unknown_streak = 0
             self._gift_healthy_streak = 0
             self._gift_bad_streak += 1
             if self._gift_bad_streak >= 3:
-                self._desired_health_note = "礼物金额或名称解析疑异常，建议改用官方开放平台"
+                self._gift_health_note = "礼物金额或名称解析疑异常，建议改用官方开放平台"
             return
         self._gift_bad_streak = 0
         self._gift_healthy_streak = 0
         self._gift_unknown_streak += 1
         if self._gift_unknown_streak >= 3:
-            self._desired_health_note = "网页礼物币种字段疑变更，建议改用官方开放平台"
+            self._gift_health_note = "网页礼物币种字段疑变更，建议改用官方开放平台"
 
     def _record_anonymous_queue(self) -> None:
         self._anonymous_queue_count += 1
         now = time.monotonic()
         if self._anonymous_warning_at is None or now - self._anonymous_warning_at >= 60:
             log.warning(
-                "已跳过 %d 条匿名排队/退队弹幕(uid=0)，无法识别观众；请登录或刷新小号 SESSDATA"
+                "已跳过 %d 条匿名排队/退队弹幕或付费礼物(uid=0)，无法识别观众；请登录或刷新小号 SESSDATA"
                 "（此类提示每分钟最多一次）", self._anonymous_queue_count,
             )
             self._anonymous_queue_count = 0
@@ -534,9 +573,10 @@ class BilibiliWebAdapter(BaseAdapter):
             uid = user_arr[0] if len(user_arr) > 0 else None
             uname = user_arr[1] if len(user_arr) > 1 and isinstance(user_arr[1], str) else ""
             if type(uid) is int and uid == 0:
+                self._mark_auth_masked()
                 self._record_anonymous_queue()
                 return []
-            uid_int = self._positive_uid(uid)
+            uid_int = self._require_positive_uid(uid)
             is_admin = len(user_arr) > 2 and bool(user_arr[2])
             is_mod = is_admin or (self.anchor_uid is not None and uid_int == self.anchor_uid)
             medal_level, medal_wearing, guard_level, event_id = self._extract_danmu_meta(info)
@@ -544,7 +584,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 ts = info[0][4] if isinstance(info[0], list) and len(info[0]) > 4 else 0
                 ct = info[9].get("ct", "") if len(info) > 9 and isinstance(info[9], dict) else ""
                 event_id = self._stable_id(room_tag, "DM", uid_int, ts, ct, text)
-            return [Event(
+            ev = Event(
                 kind="danmaku",
                 source=f"bilibili_web:{room_tag}:DANMU_MSG",
                 event_id=event_id,
@@ -555,7 +595,9 @@ class BilibiliWebAdapter(BaseAdapter):
                 fans_medal_level=medal_level,
                 fans_medal_wearing=medal_wearing,
                 is_moderator=is_mod,
-            )]
+            )
+            self._auth_health_note = ""
+            return [ev]
 
         if base_cmd == "SEND_GIFT":
             data = message.get("data")
@@ -568,7 +610,12 @@ class BilibiliWebAdapter(BaseAdapter):
             if coin_type != "gold":
                 self._observe_gift_coin("unknown")
                 return []
-            uid_int = self._positive_uid(data.get("uid"))
+            raw_uid = data.get("uid")
+            if type(raw_uid) is int and raw_uid == 0:
+                self._mark_auth_masked()
+                self._record_anonymous_queue()
+                return []
+            uid_int = self._require_positive_uid(raw_uid)
             uname = data.get("uname") if isinstance(data.get("uname"), str) else ""
             count = self._integer(data.get("num", 1), "num")
             if "total_coin" in data and data["total_coin"] is not None:
@@ -604,6 +651,7 @@ class BilibiliWebAdapter(BaseAdapter):
                 event_id=event_id,
             )
             self._observe_gift_coin("gold_bad" if (ev.amount_milli == 0 or not ev.gift_name) else "gold_ok")
+            self._auth_health_note = ""
             return [ev]
 
         if base_cmd == "SEND_GIFT_V2":
@@ -618,6 +666,15 @@ class BilibiliWebAdapter(BaseAdapter):
             items = _pb_msgs(root, 10)
             if not items:
                 self._observe_gift_coin("gold_bad")
+                return []
+            has_gold_item = any(_pb_str(item, 8) == "gold" for item in items)
+            if not has_gold_item:
+                for item in items:
+                    coin_type = _pb_str(item, 8)
+                    if coin_type == "silver":
+                        self._observe_gift_coin("silver")
+                    else:
+                        self._observe_gift_coin("unknown")
                 return []
             uid_raw = _pb_int(root, 1, 0)
             uname = _pb_str(root, 2)
@@ -640,7 +697,11 @@ class BilibiliWebAdapter(BaseAdapter):
                         s_gl = _pb_int(guards[0], 1, 0)
                         if isinstance(s_gl, int) and 1 <= s_gl <= 3:
                             guard_level = s_gl
-            uid_int = self._positive_uid(uid_raw)
+            if type(uid_raw) is int and uid_raw == 0:
+                self._mark_auth_masked()
+                self._record_anonymous_queue()
+                return []
+            uid_int = self._require_positive_uid(uid_raw)
             blinds = _pb_msgs(root, 9)
             bg = blinds[0] if blinds else None
             has_bg = bool(bg and (_pb_int(bg, 1, 0) or _pb_int(bg, 2, 0) or _pb_str(bg, 3)))
@@ -685,13 +746,20 @@ class BilibiliWebAdapter(BaseAdapter):
                 )
                 self._observe_gift_coin("gold_bad" if (ev.amount_milli == 0 or not ev.gift_name) else "gold_ok")
                 events.append(ev)
+            if events:
+                self._auth_health_note = ""
             return events
 
         if base_cmd == "GUARD_BUY":
             data = message.get("data")
             if not isinstance(data, dict):
                 raise ValueError("GUARD_BUY data 必须是对象")
-            uid_int = self._positive_uid(data.get("uid"))
+            raw_uid = data.get("uid")
+            if type(raw_uid) is int and raw_uid == 0:
+                self._mark_auth_masked()
+                self._record_anonymous_queue()
+                return []
+            uid_int = self._require_positive_uid(raw_uid)
             uname = data.get("username") if isinstance(data.get("username"), str) else ""
             guard_level = data.get("guard_level")
             if type(guard_level) is not int or not 1 <= guard_level <= 3:
@@ -704,7 +772,7 @@ class BilibiliWebAdapter(BaseAdapter):
             event_id = tid or self._stable_id(
                 room_tag, "GUARD", uid_int, guard_level, data.get("start_time", 0), price, num
             )
-            return [Event(
+            ev = Event(
                 kind="guard",
                 source=f"bilibili_web:{room_tag}:GUARD_BUY",
                 event_id=event_id,
@@ -713,13 +781,20 @@ class BilibiliWebAdapter(BaseAdapter):
                 paid=True,
                 amount_milli=price * num,
                 guard_level=guard_level,
-            )]
+            )
+            self._auth_health_note = ""
+            return [ev]
 
         if base_cmd == "SUPER_CHAT_MESSAGE":
             data = message.get("data")
             if not isinstance(data, dict):
                 raise ValueError("SUPER_CHAT_MESSAGE data 必须是对象")
-            uid_int = self._positive_uid(data.get("uid"))
+            raw_uid = data.get("uid")
+            if type(raw_uid) is int and raw_uid == 0:
+                self._mark_auth_masked()
+                self._record_anonymous_queue()
+                return []
+            uid_int = self._require_positive_uid(raw_uid)
             user_info = data.get("user_info") if isinstance(data.get("user_info"), dict) else {}
             uname = user_info.get("uname") if isinstance(user_info.get("uname"), str) else ""
             gl = user_info.get("guard_level", 0)
@@ -744,7 +819,7 @@ class BilibiliWebAdapter(BaseAdapter):
             event_id = sc_id or self._stable_id(
                 room_tag, "SC", uid_int, data.get("ts", 0), price_yuan, sc_text
             )
-            return [Event(
+            ev = Event(
                 kind="super_chat",
                 source=f"bilibili_web:{room_tag}:SUPER_CHAT_MESSAGE",
                 event_id=event_id,
@@ -756,7 +831,9 @@ class BilibiliWebAdapter(BaseAdapter):
                 guard_level=guard_level,
                 fans_medal_level=medal_level,
                 fans_medal_wearing=medal_wearing,
-            )]
+            )
+            self._auth_health_note = ""
+            return [ev]
 
         return []
 
@@ -795,10 +872,12 @@ class BilibiliWebAdapter(BaseAdapter):
         mixin_key = wbi_mixin_key(img_url, sub_url)
         if nav_data.get("isLogin") and nav_data.get("mid"):
             self.uid = int(nav_data["mid"])
+            self._auth_health_note = ""
         else:
             self.uid = 0
             if self.sessdata:
                 log.warning("bilibili_web 的 SESSDATA 未处于有效登录态，请检查或刷新小号 Cookie")
+            self._mark_auth_masked()
 
         # 3) 补齐 buvid3（缺失时从公开 spi 接口获取）
         if not self.buvid3:
@@ -872,7 +951,19 @@ class BilibiliWebAdapter(BaseAdapter):
                     if code != 0:
                         raise RuntimeError(f"B站网页长连接鉴权失败（错误码 {code}）")
                     ready.set()
-                    await self.report_status("connected", "已连接（网页直连）")
+                    if not self.sessdata and not self._auth_health_note:
+                        self._mark_auth_masked()
+                    desired_note = self._desired_health_note[:120]
+                    note_changed = desired_note != self._health_note
+                    prev_health = self._health_note
+                    self._health_note = desired_note
+                    try:
+                        await self.report_status("connected", "已连接（网页直连）")
+                        if note_changed and desired_note:
+                            self._warn_health_once(desired_note)
+                    except Exception:
+                        self._health_note = prev_health
+                        raise
                 elif operation == 3:
                     continue
                 elif operation == 5:
@@ -897,6 +988,7 @@ class BilibiliWebAdapter(BaseAdapter):
                         ):
                             log.warning("B站网页弹幕事件已连续丢弃 %d 条，请检查 Cookie 登录态或协议变更",
                                         consecutive_bad)
+                        await self._sync_health_status()
                         continue
                     consecutive_bad = 0
                     for event in events:
@@ -905,15 +997,7 @@ class BilibiliWebAdapter(BaseAdapter):
                         except Exception as exc:
                             log.warning("处理B站网页事件失败（%s: %s），已跳过单条事件",
                                         type(exc).__name__, str(exc)[:120])
-                    if self._desired_health_note != self._health_note:
-                        desired_note = self._desired_health_note
-                        try:
-                            await self.set_health(desired_note)
-                            if desired_note:
-                                log.warning("网页礼物健康监测触发：%s", desired_note)
-                        except Exception as exc:
-                            log.warning("更新网页礼物健康提示失败（%s: %s）",
-                                        type(exc).__name__, str(exc)[:120])
+                    await self._sync_health_status()
 
     async def _ws_heartbeat(self, ws, ready: asyncio.Event):
         await asyncio.wait_for(ready.wait(), timeout=15)
